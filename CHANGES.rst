@@ -61,12 +61,15 @@ Bugs fixed
 
 * viewcode: Respect ``only`` conditions for source links and backlinks.
   Avoid refreshing obsolete source requests when rereading a document.
-* viewcode: Track ZIP archives as source dependencies and expose
-  ``get_source_pages()`` after planning.
 
 * viewcode: Bound wrapper resolution and preserve class and named-export source
   identities. Tolerate unused unrenderable source tags from providers, and
   validate selected source ranges before writing HTML.
+
+* viewcode: Refresh source links and backlink destinations in targeted builds
+  and across output directories and file suffixes sharing doctrees.
+  Track ZIP archives as source dependencies. Report failures to read or
+  record pending link changes before writing.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

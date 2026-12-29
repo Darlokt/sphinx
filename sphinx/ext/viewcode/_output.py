@@ -1,14 +1,27 @@
-"""Check output destinations before writing module pages."""
+"""Check output destinations and track delivered links."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import json
+import os
+import tempfile
+from hashlib import sha256
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode._shared import _run
 from sphinx.locale import __
+from sphinx.util import logging
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from sphinx.application import Sphinx
     from sphinx.builders.html import StandaloneHTMLBuilder
+    from sphinx.ext.viewcode._shared import _PublicationPlan, _Run
+
+logger = logging.getLogger(__name__)
 
 
 def _check_output_paths(builder: StandaloneHTMLBuilder, planned: set[str]) -> None:
@@ -25,3 +38,130 @@ def _check_output_paths(builder: StandaloneHTMLBuilder, planned: set[str]) -> No
                 % (paths[path], pagename)
             )
         paths[path] = pagename
+
+
+def _link_signatures(
+    builder: StandaloneHTMLBuilder, plan: _PublicationPlan
+) -> dict[str, str]:
+    """Describe both the source links and the IDs required in each document."""
+    owners: dict[str, list[str]] = {}
+    for (docname, request), (page, anchor) in plan.links.items():
+        uri = builder.get_relative_uri(docname, page)
+        owners.setdefault(docname, []).append(json.dumps((request, uri, anchor)))
+    # An only condition can hide a target independently of its source link.
+    for source_page in plan.pages.values():
+        for docname, target in source_page.backlinks.values():
+            owners[docname].append(json.dumps(target))
+    return {
+        docname: sha256('\n'.join(sorted(entries)).encode()).hexdigest()
+        for docname, entries in owners.items()
+    }
+
+
+def _schedule_link_writes(
+    app: Sphinx,
+    builder: StandaloneHTMLBuilder,
+    run: _Run,
+    plan: _PublicationPlan,
+) -> set[str]:
+    """Mark changed documents pending on disk and return them for writing."""
+    # The environment is shared across outputs and saved before writing. Its
+    # current requests cannot tell us which links each output still contains.
+    current = _link_signatures(builder, plan)
+    path = _links_path(app)
+    previous = _read_links(path)
+    if previous is None:
+        # Keep owners from before purge, including a removed last directive.
+        previous = dict.fromkeys(run.previous_owners, '')
+    changed = {
+        docname
+        for docname in previous.keys() | current.keys()
+        if docname in app.env.found_docs
+        and (
+            previous.get(docname) != current.get(docname)
+            or not builder.get_output_path(docname).is_file()
+        )
+    }
+    if changed or previous != current:
+        # A partial write can leave either version on disk. An empty signature
+        # marks an owner awaiting confirmation in build_finished().
+        try:
+            _write_json(path, current | dict.fromkeys(changed, ''))
+        except OSError as exc:
+            msg = __('Cannot update viewcode link record %s before writing output: %s')
+            raise ExtensionError(msg % (path, exc)) from exc
+        run.pending_link_signatures = current
+    return changed
+
+
+def _links_path(app: Sphinx) -> Path:
+    """Locate the link record for this output directory, builder and file suffix."""
+    # Different file suffixes can leave independent sets of documents on disk.
+    builder = cast('StandaloneHTMLBuilder', app.builder)
+    key = sha256(
+        b'\0'.join((
+            os.fsencode(app.outdir.resolve()),
+            builder.name.encode(),
+            os.fsencode(builder.out_suffix),
+        ))
+    ).hexdigest()
+    return app.doctreedir / f'viewcode-links-{key}.json'
+
+
+def _read_links(path: Path) -> dict[str, str] | None:
+    """Read delivered link signatures, returning None for a missing record.
+
+    An unreadable record may be the last evidence of a retired link. Fail
+    before writing any pages if its contents cannot be recovered.
+    """
+    try:
+        data = json.loads(path.read_text(encoding='utf8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        msg = __('Cannot read viewcode link record %s: %s')
+        raise ExtensionError(msg % (path, exc)) from exc
+    if not isinstance(data, dict) or not all(
+        isinstance(value, str) for value in data.values()
+    ):
+        raise ExtensionError(__('Invalid viewcode link record: %s') % path)
+    return data
+
+
+def _write_json(path: Path, data: Mapping[str, str]) -> None:
+    """Replace a JSON record only after its temporary file has been closed."""
+    temporary: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf8',
+            dir=path.parent,
+            prefix='.viewcode-',
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(data, stream)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.debug('viewcode could not remove cache temporary: %s', temporary)
+
+
+def build_finished(app: Sphinx, exception: Exception | None) -> None:
+    """Confirm pending links only after page collection and writing succeed."""
+    run = _run(app)
+    if exception is not None or app.statuscode or not run.collected:
+        return
+    if app._warncount:
+        return
+
+    if run.pending_link_signatures is not None:
+        try:
+            _write_json(_links_path(app), run.pending_link_signatures)
+        except OSError:
+            # The dirty record remains in place and forces a retry next build.
+            logger.debug('viewcode could not confirm delivered links', exc_info=True)

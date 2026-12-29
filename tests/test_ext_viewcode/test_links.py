@@ -17,6 +17,7 @@ from tests.test_ext_viewcode._support import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from typing import Any
 
     from docutils.nodes import Node
@@ -147,6 +148,51 @@ def test_viewcode_missing_explicit_target(app: SphinxTestApp) -> None:
     assert 'absent' in app.warning.getvalue()
     assert '[viewcode.target]' in app.warning.getvalue()
     _check_source_links(app)
+
+
+def test_viewcode_explicit_target_visibility(
+    app: SphinxTestApp, make_app: Callable[..., SphinxTestApp]
+) -> None:
+    _write_api(app, '.. only:: public\n\n   .. _example-target:\n\n   Example text.\n')
+
+    def source(_app: Sphinx, _module: str) -> viewcode.SourceInfo:
+        return viewcode.SourceInfo('def f(): pass\n', {'f': ('def', 1, 1)})
+
+    def explicit(app: Sphinx, doctree: Node) -> None:
+        if app.env.docname == 'zz-api':
+            assert isinstance(doctree, nodes.document)
+            doctree += nodes.paragraph(
+                '',
+                '',
+                viewcode.make_source_link(
+                    app, 'virtual', 'f', target_id='example-target'
+                ),
+            )
+
+    app.connect('viewcode-find-source-info', source)
+    app.connect('doctree-read', explicit)
+    app.build(force_all=True)
+    output = app.outdir / '_modules/virtual.html'
+    assert 'viewcode-back' not in output.read_text()
+    assert 'virtual.html#f' in (app.outdir / 'zz-api.html').read_text()
+    app.cleanup()
+    sibling = app.srcdir / 'filler-1.rst'
+    owner = app.outdir / 'zz-api.html'
+    for public in (True, False, True):
+        restored = make_app(
+            'html',
+            srcdir=app.srcdir,
+            builddir=app.doctreedir.parent,
+            tags=['public'] if public else [],
+        )
+        restored.connect('viewcode-find-source-info', source)
+        restored.connect('doctree-read', explicit)
+        restored.build(filenames=[sibling])
+        assert ('../zz-api.html#example-target' in output.read_text()) == public
+        assert ('id="example-target"' in owner.read_text()) == public
+        assert 'virtual.html#f' in owner.read_text()
+        _check_source_links(restored)
+        restored.cleanup()
 
 
 def test_viewcode_menu_dependency(app: SphinxTestApp) -> None:

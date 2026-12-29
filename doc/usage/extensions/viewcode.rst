@@ -135,6 +135,17 @@ Viewcode regenerates source pages on every supported HTML build. It records
 known source files as document dependencies. For modules imported from a ZIP
 file, the archive is the dependency.
 
+If a source link or the destination of a backlink changes, viewcode requests
+that the affected document be written even when building selected files.
+For example, enabling a tag can make an :rst:dir:`only` block containing the
+backlink destination visible while leaving the source link unchanged.
+
+Viewcode tracks links in the doctree cache separately for each output
+directory, builder and file suffix. If it cannot read an existing
+record or mark changed documents for a possible retry, the build stops
+before writing output. If a record is corrupt, remove it and rebuild all
+documents with :option:`sphinx-build -a`.
+
 Viewcode queries source providers and resolves live Python objects again on
 subsequent builds. It reuses analysis when the source is unchanged. A process
 running multiple builds keeps Python's imported modules. Editing a re-export

@@ -181,3 +181,6 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
             },
             'page.html',
         )
+
+    # Only a fully consumed collector can confirm pending writes.
+    run.collected = True

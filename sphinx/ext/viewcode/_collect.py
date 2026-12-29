@@ -10,7 +10,7 @@ from docutils import nodes
 from sphinx import addnodes
 from sphinx.errors import ExtensionError
 from sphinx.ext.viewcode import _pending_link, viewcode_anchor
-from sphinx.ext.viewcode._output import _check_output_paths
+from sphinx.ext.viewcode._output import _check_output_paths, _schedule_link_writes
 from sphinx.ext.viewcode._publication import _build_publication_plan
 from sphinx.ext.viewcode._shared import (
     _OVERVIEW_PAGE,
@@ -306,6 +306,7 @@ def env_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
         if plan.pages:
             planned = {_module_page(name) for name in plan.pages}
             _check_output_paths(app.builder, planned | {_OVERVIEW_PAGE})
+        writes.update(_schedule_link_writes(app, app.builder, run, plan))
     return sorted(writes)
 
 

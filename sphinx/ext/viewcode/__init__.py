@@ -161,6 +161,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
         env_updated,
     )
     from sphinx.ext.viewcode._html import collect_pages
+    from sphinx.ext.viewcode._output import build_finished
 
     app.add_config_value('viewcode_import', None, '', types=frozenset({NoneType}))
     app.add_config_value('viewcode_enable_epub', False, 'epub', types=frozenset({bool}))
@@ -177,6 +178,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect('env-purge-doc', env_purge_doc)
     app.connect('env-updated', env_updated, priority=999)
     app.connect('html-collect-pages', collect_pages)
+    app.connect('build-finished', build_finished, priority=999)
     app.add_event('viewcode-find-source')
     app.add_event('viewcode-follow-imported')
     app.add_event('viewcode-find-source-info')
