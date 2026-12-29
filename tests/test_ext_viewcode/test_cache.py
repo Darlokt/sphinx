@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from sphinx import highlighting
+from sphinx.errors import ExtensionError
 from sphinx.ext import viewcode
-from sphinx.ext.viewcode import _output, _shared
+from sphinx.ext.viewcode import _html, _output, _shared
+from sphinx.util.parallel import parallel_available
 
 from tests.test_ext_viewcode._support import (
     _check_source_links,
@@ -119,6 +121,49 @@ def test_viewcode_cache_inputs(app: SphinxTestApp, highlight_spy: Mock) -> None:
     _check_source_links(app)
 
 
+@pytest.mark.sphinx(
+    'html',
+    freshenv=True,
+    confoverrides={
+        'viewcode_follow_imported_members': False,
+        'suppress_warnings': ['misc.highlighting_failure'],
+    },
+)
+def test_viewcode_cache_preserves_warnings(app: SphinxTestApp) -> None:
+    _write_api(app, '.. py:function:: thing()\n   :module: virtual\n')
+
+    def source(_app: Sphinx, module: str) -> viewcode.SourceInfo | None:
+        if module == 'virtual':
+            return viewcode.SourceInfo(
+                'reST ``like`` text\n', {'thing': ('def', 1, 1)}, lexer='python'
+            )
+        return None
+
+    app.connect('viewcode-find-source-info', source)
+    app.build(force_all=True)
+    assert not app.warning.getvalue()
+    assert not list((app.doctreedir / 'viewcode' / 'highlight-v1').glob('*.json'))
+    app.config.suppress_warnings = []
+    app.build()
+    assert (
+        'highlighting_failure' in app.warning.getvalue()
+        or 'Retrying in relaxed mode' in app.warning.getvalue()
+    )
+    assert not list((app.doctreedir / 'viewcode' / 'highlight-v1').glob('*.json'))
+
+
+@pytest.mark.sphinx('html', freshenv=True)
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_cache_io_failure(app: SphinxTestApp) -> None:
+    _write_api(app, '.. autofunction:: rewrite_example.core.helper\n')
+    (app.doctreedir / 'viewcode').write_text('not a directory')
+    app.build(force_all=True)
+    app.build()
+    assert not app.warning.getvalue()
+    assert 'core.html#helper' in (app.outdir / 'zz-api.html').read_text()
+    _check_source_links(app)
+
+
 @pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_cache_runs_page_hooks(app: SphinxTestApp) -> None:
@@ -158,3 +203,45 @@ def test_viewcode_cache_runs_page_hooks(app: SphinxTestApp) -> None:
     app.build()
     assert not list(foreign.parent.glob('*.json'))
     assert foreign.read_text() == 'preserve'
+
+
+def test_viewcode_highlight_cache_unicode(app: SphinxTestApp) -> None:
+    snapshot = _shared._Snapshot('text\ud800\n', {}, None, 'none')
+    first = _html._highlight_source(app, snapshot)
+    second = _html._highlight_source(app, snapshot)
+    assert first == second
+    assert 'text\ud800' in first
+
+
+@pytest.mark.sphinx(
+    'html',
+    freshenv=True,
+    parallel=2,
+    confoverrides={'viewcode_follow_imported_members': False},
+)
+@pytest.mark.skipif(not parallel_available, reason='requires POSIX parallel readers')
+def test_viewcode_warm_cache_preserves_conflicts(app: SphinxTestApp) -> None:
+    _write_api(app, '.. py:function:: thing()\n   :module: virtual\n')
+    (app.srcdir / 'filler-1.rst').write_text(
+        'Other\n=====\n\n.. py:function:: other()\n   :module: virtual\n'
+    )
+    changed = False
+
+    def source(_app: Sphinx, module: str) -> viewcode.SourceInfo | None:
+        if module == 'virtual':
+            line = 2 if changed and app.env.docname == 'filler-1' else 1
+            return viewcode.SourceInfo(
+                'def first(): pass\ndef second(): pass\n',
+                {'thing': ('def', line, line), 'other': ('def', 2, 2)},
+            )
+        return None
+
+    app.connect('viewcode-find-source-info', source)
+    app.build(force_all=True)
+    assert list((app.doctreedir / 'viewcode' / 'highlight-v1').glob('*.json'))
+    changed = True
+    for docname in ('zz-api', 'filler-1'):
+        path = app.srcdir / f'{docname}.rst'
+        path.write_text(path.read_text() + '\nChanged.\n')
+    with pytest.raises(ExtensionError, match='Conflicting viewcode source snapshots'):
+        app.build(force_all=True)
