@@ -133,6 +133,7 @@ class Builder:
 
         # these get set later
         self.parallel_ok = False
+        self._write_dependencies: set[str] = set()
         self.finish_tasks: Any = None
 
     @property
@@ -471,6 +472,9 @@ class Builder:
 
         Store all environment docnames in the canonical format (ie using SEP as
         a separator in place of os.path.sep).
+
+        Return the names of documents read and those that ``env-updated``
+        handlers explicitly requested to rewrite.
         """
         logger.info(bold(__('updating environment: ')), nonl=True)
 
@@ -567,9 +571,14 @@ class Builder:
             )
             raise SphinxError(msg % master_doc_path)
 
+        # Keep explicit rewrite requests separate from incidental rereads.
+        # A targeted build needs the former even when they overlap the latter.
+        self._write_dependencies.clear()
         for retval in self.events.emit('env-updated', self.env):
             if retval is not None:
-                docnames.extend(retval)
+                self._write_dependencies.update(retval)
+        self._write_dependencies.intersection_update(self.env.found_docs)
+        docnames.extend(self._write_dependencies.difference(docnames))
 
         # workaround: marked as okay to call builder.read() twice in same process
         self.env.config_status = CONFIG_OK
@@ -717,11 +726,13 @@ class Builder:
         if build_docnames is None or build_docnames == ['__all__']:
             # build_all
             build_docnames = env.found_docs
+
+        docnames = set(build_docnames)
         if method == 'update':
-            # build updated ones as well
-            docnames = set(build_docnames) | set(updated_docnames)
-        else:
-            docnames = set(build_docnames)
+            docnames.update(updated_docnames)
+        elif method == 'specific':
+            docnames.update(self._write_dependencies)
+
         if docnames:
             logger.debug(__('docnames to write: %s'), ', '.join(sorted(docnames)))
         else:

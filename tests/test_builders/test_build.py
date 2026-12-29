@@ -12,9 +12,11 @@ from sphinx.errors import SphinxError
 from tests.utils import extract_element, extract_node
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
+    from sphinx.application import Sphinx
+    from sphinx.environment import BuildEnvironment
     from sphinx.testing.util import SphinxTestApp
 
 
@@ -118,3 +120,24 @@ def test_image_glob(app: SphinxTestApp) -> None:
         'image/svg+xml': 'subdir/svgimg.svg',
     }
     assert extract_element(doctree, 0, 3, 0)['uri'] == 'subdir/svgimg.*'
+
+
+@pytest.mark.sphinx(
+    'text', testroot='toctree-multiple-parents', srcdir='write-dependencies'
+)
+def test_specific_write_dependencies(app: SphinxTestApp) -> None:
+    def dependencies(_app: Sphinx, _env: BuildEnvironment) -> Iterator[str]:
+        yield 'alpha'
+        yield 'removed'
+
+    listener = app.connect('env-updated', dependencies)
+    selected = app.srcdir / 'delta.rst'
+    app.build(filenames=[selected])
+    dependency = app.outdir / 'alpha.txt'
+    assert dependency.exists()
+    assert (app.outdir / 'delta.txt').exists()
+    assert not (app.outdir / 'bravo.txt').exists()
+    app.disconnect(listener)
+    dependency.unlink()
+    app.build(filenames=[selected])
+    assert not dependency.exists()

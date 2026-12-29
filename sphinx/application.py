@@ -608,7 +608,7 @@ class Sphinx:
     def connect(
         self,
         event: Literal['env-updated'],
-        callback: Callable[[Sphinx, BuildEnvironment], str],
+        callback: Callable[[Sphinx, BuildEnvironment], Iterable[str] | None],
         priority: int = 500,
     ) -> int: ...
 

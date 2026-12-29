@@ -65,8 +65,9 @@ Below is an overview of the core event that happens during a build.
        - This is called after ``app.parallel_ok`` has been set,
          which must not be altered by any event handler.
 
-   # The updated-docs list can be builder dependent, but generally includes all new/changed documents,
-   # plus any output from `env-get-updated`, and then all "parent" documents in the ToC tree
+   # Update builds generally write new and changed documents, documents returned
+   # by `env-updated` and `env-get-updated`, and their parents in the ToC tree.
+   # Targeted builds include explicit `env-updated` requests even for unselected files.
    # For builders that output a single page, they are first joined into a single doctree before post-transforms
    # or the doctree-resolved event is emitted
    for docname in updated-docs:
@@ -315,15 +316,20 @@ Here is a more detailed list of these events.
    .. versionchanged:: 1.3
       The handlers' return value is now used.
 
+   .. versionchanged:: 9.3
+      Builds targeting individual source files also write the documents
+      returned by this event. Only return documents whose output depends
+      on the update.
+
 .. event:: env-get-updated (app, env)
 
    :param app: :class:`.Sphinx`
    :param env: :class:`.BuildEnvironment`
    :returns: iterable of ``str``
 
-   Emitted when the environment determines which source files have changed and
-   should be re-read.
-   You can return an iterable of docnames to re-read.
+   Emitted after reading documents to find additional documents to rewrite
+   during an update build. Return an iterable of document names. To request
+   a rewrite even when building selected files, use :event:`env-updated`.
 
 .. event:: env-check-consistency (app, env)
 

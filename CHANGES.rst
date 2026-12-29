@@ -23,6 +23,8 @@ Bugs fixed
 * dirhtml: Quote special characters in page URLs, including directory indexes.
 * EPUB: Resolve equivalent ``epub_guide`` URIs to a single archive member
   and reject guide paths outside the output directory.
+* Builders: Honor explicit rewrite requests from ``env-updated`` when
+  building selected source files.
 * #6651: viewcode: Keep each backlink’s documentation page and target ID
   together when following imported members.
 * #14675: viewcode: Do not generate module pages or index entries when no
