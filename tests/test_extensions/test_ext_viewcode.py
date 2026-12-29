@@ -10,7 +10,7 @@ import pygments
 import pytest
 
 from sphinx._cli.util.errors import strip_escape_sequences
-from sphinx.ext import viewcode
+from sphinx.ext.viewcode import _html
 from sphinx.util.parallel import parallel_available
 
 if TYPE_CHECKING:
@@ -125,7 +125,7 @@ def test_collect_pages_ignores_unused_modules(
     }
     app.env._viewcode_modules = entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
     monkeypatch.setattr(
-        viewcode,
+        _html,
         'should_generate_module_page',
         lambda _app, _modname: True,
     )
@@ -133,8 +133,7 @@ def test_collect_pages_ignores_unused_modules(
     app.status.truncate()
 
     pages = {
-        pagename: context
-        for pagename, context, _template in viewcode.collect_pages(app)
+        pagename: context for pagename, context, _template in _html.collect_pages(app)
     }
 
     assert set(pages) == {'_modules/sample/child', '_modules/index'}
