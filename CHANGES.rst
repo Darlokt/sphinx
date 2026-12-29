@@ -25,6 +25,7 @@ Bugs fixed
 
 * viewcode: Avoid invoking descriptors when following imported members and
   bound lookup of wrapped callables.
+* viewcode: Validate provider tags before saving them in the build environment.
 
 * pycode, viewcode: Preserve source line numbers and links after strings
   and comments containing Unicode line separators or form feeds.

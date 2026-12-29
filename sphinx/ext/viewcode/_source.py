@@ -1,4 +1,4 @@
-"""Resolve the implementation of an imported Python object."""
+"""Resolve Python objects and obtain source snapshots from providers or Python."""
 
 from __future__ import annotations
 
@@ -6,30 +6,103 @@ import importlib
 import inspect
 import sys
 import traceback
+from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, cast
 from zipimport import zipimporter
 
-from sphinx.ext.viewcode._shared import _Resolved
+from sphinx.ext.viewcode._shared import (
+    _module_page,
+    _Resolved,
+    _Snapshot,
+    _source_error,
+)
 from sphinx.locale import __
 from sphinx.util import logging
 from sphinx.util.inspect import safe_getattr
 
 if TYPE_CHECKING:
+    import os
     from typing import Any, Literal
 
-    from sphinx.ext.viewcode._shared import _Accessor
-
+    from sphinx.ext.viewcode._shared import (
+        SourceTag,
+        _Accessor,
+    )
+    from sphinx.pycode import _DefinitionIndex
 
 logger = logging.getLogger(__name__)
 _MISSING = object()
 
 
+@dataclass(frozen=True, slots=True)
+class SourceInfo:
+    """A complete module source snapshot supplied by an extension.
+
+    :param code: Complete, decoded source text.
+    :param tags: Mapping of source names to :py:type:`SourceTag` tuples.
+        Viewcode copies the mapping when accepting the snapshot.
+    :param filename: Optional dependency, absolute or relative to the
+        documentation source directory.
+    :param lexer: Optional lexer registered with Sphinx or Pygments.
+    """
+
+    code: str
+    tags: Mapping[str, SourceTag]
+    filename: str | os.PathLike[str] | None = None
+    lexer: str | None = None
+
+
 def _plain_string(value: str) -> str:
     """Copy the underlying text without invoking an overridden __str__ method."""
     return str.__str__(value)  # ruff: ignore[unnecessary-dunder-call]
+
+
+def _normalize(
+    srcdir: Path,
+    module: str,
+    info: SourceInfo,
+    *,
+    definitions: _DefinitionIndex | None = None,
+) -> _Snapshot:
+    """Validate provider data and copy source tags into a pickleable snapshot."""
+    _module_page(module)
+    if not isinstance(info.code, str) or not isinstance(info.tags, Mapping):
+        raise _source_error(module, __('expected source text and a tag mapping'))
+
+    tags: dict[str, SourceTag] = {}
+    for name, tag in info.tags.items():
+        if (
+            not isinstance(name, str)
+            or not name
+            or not isinstance(tag, tuple)
+            or len(tag) != 3
+        ):
+            raise _source_error(module, __('invalid source tag %r') % (name,))
+        kind, start, end = tag
+        if (
+            not isinstance(kind, str)
+            or kind not in {'class', 'def', 'other'}
+            or type(start) is not int
+            or type(end) is not int
+        ):
+            raise _source_error(
+                module, __('invalid source range for %r: %r') % (name, tag)
+            )
+        # A provider's tuple and string subclasses can carry unpickleable
+        # state. Keep plain, immutable tags shared with the definition index.
+        if type(tag) is not tuple or type(kind) is not str:
+            tag = cast('SourceTag', (_plain_string(kind), start, end))
+        tags[_plain_string(name)] = tag
+
+    if info.lexer is not None and (not isinstance(info.lexer, str) or not info.lexer):
+        raise _source_error(module, __('expected a nonempty lexer name'))
+    filename = None if info.filename is None else (srcdir / info.filename).resolve()
+    lexer = _plain_string(info.lexer) if info.lexer is not None else None
+    return _Snapshot(_plain_string(info.code), tags, filename, lexer, definitions)
 
 
 def _unwrap(value: object, modname: str, attribute: str) -> object | None:

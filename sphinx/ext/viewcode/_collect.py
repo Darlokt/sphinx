@@ -10,7 +10,7 @@ from docutils.nodes import Element
 
 from sphinx import addnodes
 from sphinx.ext.viewcode._shared import OUTPUT_DIRNAME, is_supported_builder
-from sphinx.ext.viewcode._source import _runtime_location
+from sphinx.ext.viewcode._source import SourceInfo, _normalize, _runtime_location
 from sphinx.locale import _
 from sphinx.pycode import ModuleAnalyzer
 from sphinx.transforms.post_transforms import SphinxPostTransform
@@ -60,7 +60,8 @@ def doctree_read(app: Sphinx, doctree: Node) -> None:
             code = analyzer.code
             tags = analyzer.tags
         else:
-            code, tags = code_tags
+            snapshot = _normalize(app.srcdir, modname, SourceInfo(*code_tags))
+            code, tags = snapshot.code, snapshot.tags
 
         if entry is None or entry[0] != code:
             entry = code, tags, {}
