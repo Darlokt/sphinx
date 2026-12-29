@@ -31,6 +31,10 @@ Features added
   properties and wrapped callables.
 * viewcode: Reuse unchanged source analysis and syntax highlighting while
   regenerating links and page templates on incremental builds.
+* Add ``ModuleAnalyzer.find_definition()`` to select definition occurrences
+  and property accessor ranges without changing ``find_tags()`` results.
+  Viewcode uses runtime source lines to distinguish repeated classes
+  and conditional implementations and skips ambiguous matches.
 
 Bugs fixed
 ----------

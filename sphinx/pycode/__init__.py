@@ -246,6 +246,31 @@ class ModuleAnalyzer:
         self.analyze()
         return self._definition_index.copy()
 
+    def find_definition(
+        self,
+        name: str,
+        *,
+        first_line: int | None = None,
+        accessor: Literal['getter', 'setter', 'deleter'] | None = None,
+    ) -> tuple[str, int, int] | None:
+        """Find an occurrence of a definition, including property accessors.
+
+        ``first_line`` identifies a definition by a line in its source range,
+        including decorators. ``accessor`` selects a property accessor.
+        If the line is absent or matches no compatible definition, return
+        the only matching occurrence, or ``None`` if there is no unique match.
+        Without either selector, return the same definition as :meth:`find_tags`.
+
+        The result is a ``(kind, start, end)`` tuple with one-based, inclusive
+        line numbers.
+        """
+        self.analyze()
+        if first_line is None and accessor is None:
+            return self.tags.get(name)
+        return self._definition_index.find(
+            name, first_line=first_line, accessor=accessor
+        )
+
 
 def _source_definitions(
     module: str,

@@ -221,6 +221,7 @@ def test_definition_ranges_after_matrix_operator(
         'first': ('def', 1, 5),
         name: (kind, 7, 14 if decorated else 8),
     }
+    assert analyzer.find_definition(name) == (kind, 7, 14 if decorated else 8)
 
 
 def test_definition_ranges_after_explicit_matrix_continuation() -> None:
@@ -261,34 +262,24 @@ def test_definition_occurrences_and_accessors() -> None:
 """
     analyzer = ModuleAnalyzer.for_string(code, 'example')
     assert analyzer.find_tags()['Example.value'] == ('def', 10, 12)
-    assert analyzer._get_definition_index().find('Example.value') == ('def', 10, 12)
-    assert analyzer._get_definition_index().find('Example.value', first_line=3) == (
-        'def',
-        2,
-        4,
-    )
-    assert analyzer._get_definition_index().find(
-        'Example.value', accessor='getter'
-    ) == ('def', 2, 4)
-    assert analyzer._get_definition_index().find(
-        'Example.value', accessor='setter'
-    ) == ('def', 6, 8)
-    assert analyzer._get_definition_index().find(
-        'Example.value', accessor='deleter'
-    ) == (
+    assert analyzer.find_definition('Example.value') == ('def', 10, 12)
+    assert analyzer.find_definition('Example.value', first_line=3) == ('def', 2, 4)
+    assert analyzer.find_definition('Example.value', accessor='getter') == ('def', 2, 4)
+    assert analyzer.find_definition('Example.value', accessor='setter') == ('def', 6, 8)
+    assert analyzer.find_definition('Example.value', accessor='deleter') == (
         'def',
         10,
         12,
     )
-    assert analyzer._get_definition_index().find('Example.value', first_line=99) is None
-    assert analyzer._get_definition_index().find(
+    assert analyzer.find_definition('Example.value', first_line=99) is None
+    assert analyzer.find_definition(
         'Example.value', first_line=10, accessor='getter'
     ) == (
         'def',
         2,
         4,
     )
-    assert analyzer._get_definition_index().find('missing') is None
+    assert analyzer.find_definition('missing') is None
 
 
 @pytest.mark.parametrize(
@@ -322,16 +313,9 @@ def test_accessor_in_repeated_class() -> None:
         '    def value(self): return 2\n',
         'example',
     )
-    assert (
-        analyzer._get_definition_index().find('Example.value', accessor='getter')
-        is None
-    )
-    assert analyzer._get_definition_index().find('Example.value', first_line=5) == (
-        'def',
-        5,
-        6,
-    )
-    assert analyzer._get_definition_index().find('Example') == ('class', 4, 6)
+    assert analyzer.find_definition('Example.value', accessor='getter') is None
+    assert analyzer.find_definition('Example.value', first_line=5) == ('def', 5, 6)
+    assert analyzer.find_definition('Example') == ('class', 4, 6)
 
 
 def test_conditional_accessors() -> None:
@@ -351,7 +335,7 @@ def test_conditional_accessors() -> None:
         '            def value(self, new): pass\n',
         'example',
     )
-    find = analyzer._get_definition_index().find
+    find = analyzer.find_definition
     assert find('Example.value', accessor='setter') == ('def', 12, 13)
     assert find('Example.value', accessor='getter') is None
     assert find('Example.value', first_line=7, accessor='getter') == ('def', 7, 8)
@@ -368,7 +352,7 @@ def test_undecorated_accessor() -> None:
         '    def value(self, new): pass\n',
         'example',
     )
-    find = analyzer._get_definition_index().find
+    find = analyzer.find_definition
     assert find('Example.get_value', accessor='getter') is None
     assert find('Example.get_value', first_line=2, accessor='getter') == ('def', 2, 2)
     assert find('Example.value', first_line=4, accessor='getter') is None
@@ -402,9 +386,7 @@ def test_definition_index_serialization() -> None:
         5,
     )
     index.occurrences.clear()
-    assert analyzer._get_definition_index().find(
-        'Example.value', accessor='getter'
-    ) == ('def', 2, 3)
+    assert analyzer.find_definition('Example.value', accessor='getter') == ('def', 2, 3)
 
 
 def test_definition_lookup_reuses_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -423,16 +405,12 @@ def test_definition_lookup_reuses_analysis(monkeypatch: pytest.MonkeyPatch) -> N
 
     with monkeypatch.context() as patch:
         patch.setattr(ast, 'parse', unexpected_parse)
-        assert analyzer._get_definition_index().find(
-            'Example.value', accessor='getter'
-        ) == (
+        assert analyzer.find_definition('Example.value', accessor='getter') == (
             'def',
             2,
             3,
         )
-        assert analyzer._get_definition_index().find(
-            'Example.value', accessor='setter'
-        ) == (
+        assert analyzer.find_definition('Example.value', accessor='setter') == (
             'def',
             4,
             5,
@@ -464,9 +442,7 @@ def test_source_definitions_reuse_analysis(
     assert index.find('Example.value', accessor='getter') == ('def', 2, 3)
     index.occurrences.clear()
     index.accessors.clear()
-    assert analyzer._get_definition_index().find(
-        'Example.value', accessor='getter'
-    ) == ('def', 2, 3)
+    assert analyzer.find_definition('Example.value', accessor='getter') == ('def', 2, 3)
     assert ModuleAnalyzer.cache == before
 
 
