@@ -2596,6 +2596,43 @@ def test_viewcode_extra_path_takeover(app: SphinxTestApp) -> None:
     assert source.read_bytes() == b'changed externally'
 
 
+@pytest.mark.sphinx('html', testroot='ext-viewcode-rewrite', srcdir='viewcode-menu')
+def test_viewcode_menu_dependency(app: SphinxTestApp) -> None:
+    def menu(
+        app: Sphinx,
+        name: str,
+        template: str,
+        context: dict[str, Any],
+        tree: Node | None,
+    ) -> None:
+        if name == 'filler-1':
+            for page in viewcode.get_source_pages(app).values():
+                uri = app.builder.get_relative_uri(name, page)
+                context['body'] += f'<a href="{uri}">Browse source</a>'
+
+    def attach(app: Sphinx, tree: nodes.document) -> None:
+        if app.env.docname == 'zz-api' and 'Example' in tree.astext():
+            tree += nodes.paragraph('', '', viewcode.make_source_link(app, 'demo'))
+
+    app.connect('env-updated', lambda app, env: ['filler-1'])
+    app.connect('html-page-context', menu)
+    app.connect('doctree-read', attach)
+    app.connect('viewcode-find-source-info', lambda *_: viewcode.SourceInfo('x', {}))
+    output = app.outdir / 'filler-1.html'
+    for targeted in (False, True):
+        _api(app, 'Example.\n')
+        app.build()
+        assert '_modules/demo.html' in output.read_text()
+        _check_source_links(app)
+        _api(app, 'Removed.\n')
+        if targeted:
+            app.build(filenames=[app.srcdir / 'zz-api.rst'])
+        else:
+            app.build()
+        assert '_modules/demo.html' not in output.read_text()
+    assert not app.warning.getvalue()
+
+
 @pytest.mark.sphinx(
     'html',
     testroot='ext-viewcode-rewrite',

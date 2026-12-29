@@ -374,6 +374,34 @@ own pages should use ordinary reference nodes for them.
 Source-menu extensions should query
 :func:`get_source_pages` instead of interpreting cache membership.
 
+If a document contains a source menu, it depends on the published modules
+even when its own text is unchanged. For example, the following extension
+rewrites a single menu page on every build, including builds targeting other
+files. It queries viewcode when rendering the page, after publication has
+been finalized.
+
+.. code-block:: python
+
+   from html import escape
+   from sphinx.ext.viewcode import get_source_pages
+
+   MENU = 'development/source_code'
+
+   def rewrite_menu(app, env):
+       return [MENU]
+
+   def render_menu(app, pagename, templatename, context, doctree):
+       if pagename != MENU:
+           return
+       for module, page in get_source_pages(app).items():
+           uri = app.builder.get_relative_uri(pagename, page)
+           context['body'] += f'<p><a href="{escape(uri)}">{escape(module)}</a></p>'
+
+   def setup(app):
+       app.setup_extension('sphinx.ext.viewcode')
+       app.connect('env-updated', rewrite_menu)
+       app.connect('html-page-context', render_menu)
+
 Workarounds that discard empty cache entries or replace a module-wide backlink
 namespace should be removed: publication follows explicit requests, and each
 backlink retains its actual documentation target. Keep using the existing
