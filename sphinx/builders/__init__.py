@@ -523,7 +523,8 @@ class Builder:
         else:
             par_ok = False
 
-        if par_ok:
+        # A single reader would only send the whole environment back to us.
+        if par_ok and len(docnames) > 1:
             self._read_parallel(docnames, nproc=self._app.parallel)
         else:
             self._read_serial(docnames)

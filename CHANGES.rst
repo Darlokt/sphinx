@@ -13,6 +13,9 @@ Deprecated
 Features added
 --------------
 
+* Builders: Read a single outdated document in the main process even with
+  multiple jobs, avoiding a redundant transfer of the build environment.
+
 Bugs fixed
 ----------
 

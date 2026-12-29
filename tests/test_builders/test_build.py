@@ -8,6 +8,7 @@ import pytest
 from docutils import nodes
 
 from sphinx.errors import SphinxError
+from sphinx.util.parallel import parallel_available
 
 from tests.utils import extract_element, extract_node
 
@@ -120,6 +121,31 @@ def test_image_glob(app: SphinxTestApp) -> None:
         'image/svg+xml': 'subdir/svgimg.svg',
     }
     assert extract_element(doctree, 0, 3, 0)['uri'] == 'subdir/svgimg.*'
+
+
+@pytest.mark.sphinx('text', testroot='basic', parallel=2, srcdir='single-reader')
+@pytest.mark.skipif(not parallel_available, reason='requires parallel readers')
+def test_single_document_read(app: SphinxTestApp) -> None:
+    reads: list[str] = []
+    merged: set[str] = set()
+    app.connect('source-read', lambda _app, doc, _source: reads.append(doc))
+    app.connect(
+        'env-merge-info',
+        lambda _app, _env, docs, _other: merged.update(docs),
+    )
+
+    # The final read list can change after outdated files have been determined.
+    (app.srcdir / 'extra.rst').write_text(':orphan:\n\nExtra\n=====\n')
+    app.build()
+    assert merged == {'index', 'extra'}
+    assert not reads
+
+    merged.clear()
+    app.connect('env-before-read-docs', lambda _app, _env, docs: docs.append('extra'))
+    app.build()
+    assert reads == ['extra']
+    assert not merged
+    assert 'Extra' in (app.outdir / 'extra.txt').read_text()
 
 
 @pytest.mark.sphinx(
