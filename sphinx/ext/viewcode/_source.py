@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import sys
+import tokenize
 import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,13 +15,17 @@ from types import ModuleType
 from typing import TYPE_CHECKING, cast
 from zipimport import zipimporter
 
+from sphinx.errors import ExtensionError
 from sphinx.ext.viewcode._shared import (
     _module_page,
     _Resolved,
+    _run,
     _Snapshot,
     _source_error,
+    _state,
 )
 from sphinx.locale import __
+from sphinx.pycode import ModuleAnalyzer, _source_definitions
 from sphinx.util import logging
 from sphinx.util.inspect import safe_getattr
 
@@ -28,9 +33,11 @@ if TYPE_CHECKING:
     import os
     from typing import Any, Literal
 
+    from sphinx.application import Sphinx
     from sphinx.ext.viewcode._shared import (
         SourceTag,
         _Accessor,
+        _Request,
     )
     from sphinx.pycode import _DefinitionIndex
 
@@ -103,6 +110,64 @@ def _normalize(
     filename = None if info.filename is None else (srcdir / info.filename).resolve()
     lexer = _plain_string(info.lexer) if info.lexer is not None else None
     return _Snapshot(_plain_string(info.code), tags, filename, lexer, definitions)
+
+
+def _acquire(app: Sphinx, module: str) -> _Snapshot | None:
+    """Look up a module once per reader, including unsuccessful lookups."""
+    _run(app)
+    state = _state(app.env)
+    if module in state.fresh:
+        return state.sources[module]
+
+    legacy = app.events.emit_firstresult('viewcode-find-source', module)
+    info = None
+    if legacy is not None:
+        if not isinstance(legacy, tuple) or len(legacy) != 2:
+            raise _source_error(
+                module, __('expected (code, tags) from viewcode-find-source')
+            )
+        info = SourceInfo(*legacy)
+
+    if info is None:
+        snapshot = _analyze_module(app.srcdir, module, state.sources.get(module))
+    else:
+        snapshot = _normalize(app.srcdir, module, info)
+
+    state.sources[module] = snapshot
+    state.fresh.add(module)
+    return snapshot
+
+
+def _analyze_module(
+    srcdir: Path, module: str, previous: _Snapshot | None
+) -> _Snapshot | None:
+    """Read Python source when no provider supplies a snapshot."""
+    try:
+        filename, code = ModuleAnalyzer.get_module_source(module)
+        if code is None:
+            if filename is None:
+                return None
+            with tokenize.open(filename) as stream:
+                code = stream.read()
+
+        index = None
+        if previous is not None and previous.code == code:
+            index = previous.definitions
+        definitions = _source_definitions(module, code, filename, previous=index)
+        tags = {
+            name: occurrences[-1]
+            for name, occurrences in definitions.occurrences.items()
+        }
+        loader = getattr(sys.modules.get(module), '__loader__', None)
+        dependency = loader.archive if isinstance(loader, zipimporter) else filename
+        info = SourceInfo(code, tags, dependency)
+    except Exception:
+        logger.debug(
+            'viewcode could not analyze %s: %s', module, traceback.format_exc().rstrip()
+        )
+        return None
+
+    return _normalize(srcdir, module, info, definitions=definitions)
 
 
 def _unwrap(value: object, modname: str, attribute: str) -> object | None:
@@ -230,3 +295,41 @@ def _runtime_location(
         logger.verbose(traceback.format_exc().rstrip())
         logger.verbose('viewcode cannot resolve %s.%s: %s', modname, attribute, exc)
     return None
+
+
+def _resolve(app: Sphinx, request: _Request) -> _Resolved | None:
+    """Reuse the reader binding for requests with the same source key."""
+    key = request.source_key
+    run = _run(app)
+    state = _state(app.env)
+    if key in state.fresh_bindings:
+        return state.bindings[key]
+
+    binding: _Resolved | None
+    if request.explicit or not app.config.viewcode_follow_imported_members:
+        binding = _Resolved(request.module, request.fullname)
+    else:
+        binding = _resolve_imported(app, request, run.paths)
+
+    if binding is not None:
+        _module_page(binding.module)
+    state.bindings[key] = binding
+    state.fresh_bindings.add(key)
+    return binding
+
+
+def _resolve_imported(
+    app: Sphinx, request: _Request, paths: dict[str, Path]
+) -> _Resolved | None:
+    """Let providers identify the implementation before inspecting live objects."""
+    module = app.events.emit_firstresult(
+        'viewcode-follow-imported', request.module, request.fullname
+    )
+    if module is not None and not isinstance(module, str):
+        raise ExtensionError(
+            __('viewcode-follow-imported must return a module name or None')
+        )
+    if module:
+        return _Resolved(_plain_string(module), request.fullname)
+
+    return _runtime_location(request.module, request.fullname or '', paths)

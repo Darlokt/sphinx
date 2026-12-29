@@ -10,7 +10,10 @@ from docutils import nodes
 from docutils.nodes import Element
 
 from sphinx import addnodes
-from sphinx.ext.viewcode._shared import OUTPUT_DIRNAME, is_supported_builder
+from sphinx.ext.viewcode._shared import (
+    OUTPUT_DIRNAME,
+    is_supported_builder,
+)
 from sphinx.ext.viewcode._source import SourceInfo, _normalize, _runtime_location
 from sphinx.locale import _
 from sphinx.pycode import ModuleAnalyzer
@@ -26,6 +29,26 @@ if TYPE_CHECKING:
 
     from sphinx.application import Sphinx
     from sphinx.environment import BuildEnvironment
+    from sphinx.ext.viewcode._shared import (
+        _Resolved,
+        _Snapshot,
+    )
+
+
+def _note_dependencies(
+    env: BuildEnvironment, docname: str, binding: _Resolved, snapshot: _Snapshot | None
+) -> None:
+    """Track the files used to resolve the object and read its source."""
+    dependencies = env.dependencies.setdefault(docname, set())
+    for filename in binding.dependencies:
+        if filename not in dependencies:
+            env.note_dependency(filename, docname=docname)
+    if (
+        snapshot is not None
+        and snapshot.filename is not None
+        and snapshot.filename not in dependencies
+    ):
+        env.note_dependency(snapshot.filename, docname=docname)
 
 
 class viewcode_anchor(Element):

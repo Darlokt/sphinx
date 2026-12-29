@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -13,7 +14,9 @@ from sphinx.locale import __
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from sphinx.application import Sphinx
     from sphinx.builders import Builder
+    from sphinx.environment import BuildEnvironment
     from sphinx.pycode import _DefinitionIndex
 
 
@@ -91,6 +94,55 @@ class _PublicationPlan:
 
     pages: dict[str, _Page]
     links: dict[_Reference, tuple[str, str]]
+
+
+@dataclass
+class _Run:
+    """Bookkeeping for one build.
+
+    Forked readers start fresh. Writers inherit the finalized plan.
+    """
+
+    process_id: int = field(default_factory=os.getpid)
+    pending_rereads: set[str] = field(default_factory=set)
+    paths: dict[str, Path] = field(default_factory=dict)
+    conflicts: set[str] = field(default_factory=set)
+    binding_conflicts: set[_SourceKey] = field(default_factory=set)
+    plan: _PublicationPlan | None = None
+    previous_owners: set[str] = field(default_factory=set)
+    pending_link_signatures: dict[str, str] | None = None
+    highlight_keys: set[str] = field(default_factory=set)
+    collected: bool = False
+
+
+def _state(env: BuildEnvironment) -> _State:
+    """Get or initialize the viewcode data saved in the build environment."""
+    state: _State | None = getattr(env, '_viewcode_state', None)
+    if state is None:
+        state = _State()
+        env.__dict__['_viewcode_state'] = state
+    return state
+
+
+def _run(app: Sphinx) -> _Run:
+    """Initialize process-local state before checking cached bindings or snapshots."""
+    run: _Run | None = getattr(app, '_viewcode_run', None)
+    pid = os.getpid()
+    if run is not None:
+        if run.process_id == pid:
+            return run
+        if run.plan is not None:
+            run.process_id = pid
+            return run
+
+        # A forked reader may inherit results merged from an earlier batch.
+        state = _state(app.env)
+        state.fresh.clear()
+        state.fresh_bindings.clear()
+
+    run = _Run(process_id=pid)
+    app.__dict__['_viewcode_run'] = run
+    return run
 
 
 @lru_cache(maxsize=512)
