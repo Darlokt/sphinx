@@ -26,6 +26,7 @@ from docutils import nodes
 
 from sphinx import addnodes, highlighting, pycode
 from sphinx._cli.util.errors import strip_escape_sequences
+from sphinx.builders.dummy import DummyBuilder
 from sphinx.builders.html import StandaloneHTMLBuilder
 from sphinx.errors import ExtensionError
 from sphinx.ext import viewcode
@@ -311,6 +312,25 @@ def _check_source_links(app: SphinxTestApp) -> None:
 
 def _api(app: SphinxTestApp, body: str) -> None:
     (app.srcdir / 'zz-api.rst').write_text('API\n===\n\n' + body, encoding='utf8')
+
+
+@pytest.mark.sphinx('dummy', testroot='ext-viewcode-rewrite', srcdir='viewcode-preview')
+def test_viewcode_html_format_without_output_paths(
+    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A builder can consume HTML without writing standalone files.
+    monkeypatch.setattr(DummyBuilder, 'format', 'html')
+    _api(app, 'No requests.\n')
+    app.build()
+    assert not viewcode.get_source_pages(app)
+    _api(app, '.. py:function:: f()\n   :module: preview\n')
+    app.connect('viewcode-follow-imported', lambda *_: 'preview')
+    app.connect(
+        'viewcode-find-source', lambda *_: ('def f(): pass', {'f': ('def', 1, 1)})
+    )
+    app.build()
+    assert viewcode.get_source_pages(app) == {'preview': '_modules/preview'}
+    assert not app.warning.getvalue()
 
 
 def test_viewcode_fabricated_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:

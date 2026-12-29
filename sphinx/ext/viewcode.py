@@ -711,6 +711,8 @@ def _validated_ranges(
 
 
 def env_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
+    from sphinx.builders.html import StandaloneHTMLBuilder
+
     state, run = _state(env), _run(app)
     if run.binding_conflicts:
         raise ExtensionError(
@@ -806,41 +808,46 @@ def env_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
         for module, page in pages.items():
             if page.tags:
                 page.tags = _validated_ranges(module, page.snapshot.code, page.tags)
-        builder = cast('StandaloneHTMLBuilder', app.builder)
-        paths = {
-            builder.get_output_path(name).resolve(): name for name in env.found_docs
-        }
-        paths.update({
-            builder.get_output_path(name).resolve(): name
-            for name in app.config.html_additional_pages
-        })
         planned = {_module_page(name) for name in pages}
         if _OVERVIEW_PAGE in planned:
             raise ExtensionError(
                 __('Viewcode output collision with the module overview')
             )
-        if pages:
-            planned.add(_OVERVIEW_PAGE)
-        for pagename in sorted(planned):
-            path = builder.get_output_path(pagename).resolve()
-            if path in paths:
-                raise ExtensionError(
-                    __('Viewcode output collision between %r and %r')
-                    % (paths[path], pagename)
-                )
-            paths[path] = pagename
+        if planned and isinstance(app.builder, StandaloneHTMLBuilder):
+            _check_output_paths(app.builder, planned | {_OVERVIEW_PAGE})
     run.plan = _PublicationPlan(pages, links)
-    if is_supported_builder(env._builder_cls, True):
-        return sorted(run.pending_rereads | _changed_links(app, run, links))
+    if is_supported_builder(env._builder_cls, True) and isinstance(
+        app.builder, StandaloneHTMLBuilder
+    ):
+        return sorted(
+            run.pending_rereads | _changed_links(app, app.builder, run, links)
+        )
     return sorted(run.pending_rereads)
 
 
+def _check_output_paths(builder: StandaloneHTMLBuilder, planned: set[str]) -> None:
+    paths = {
+        builder.get_output_path(name).resolve(): name
+        for name in builder.env.found_docs | builder.config.html_additional_pages.keys()
+    }
+    for pagename in sorted(planned):
+        path = builder.get_output_path(pagename).resolve()
+        if path in paths:
+            raise ExtensionError(
+                __('Viewcode output collision between %r and %r')
+                % (paths[path], pagename)
+            )
+        paths[path] = pagename
+
+
 def _changed_links(
-    app: Sphinx, run: _Run, links: Mapping[tuple[str, _Request], tuple[str, str]]
+    app: Sphinx,
+    builder: StandaloneHTMLBuilder,
+    run: _Run,
+    links: Mapping[tuple[str, _Request], tuple[str, str]],
 ) -> set[str]:
     # The environment is shared across outputs and saved before writing. Its
     # current requests cannot tell us which links each output still contains.
-    builder = cast('StandaloneHTMLBuilder', app.builder)
     owners: dict[str, list[str]] = {}
     if is_supported_builder(app.env._builder_cls, app.config.viewcode_enable_epub):
         for (docname, request), (page, anchor) in links.items():
