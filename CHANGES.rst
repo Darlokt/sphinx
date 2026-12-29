@@ -21,6 +21,8 @@ Bugs fixed
 * pycode: Avoid treating continued matrix multiplication as a decorator for
   the following definition.
 * dirhtml: Quote special characters in page URLs, including directory indexes.
+* EPUB: Resolve equivalent ``epub_guide`` URIs to a single archive member
+  and reject guide paths outside the output directory.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

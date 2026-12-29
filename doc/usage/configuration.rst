@@ -2670,6 +2670,9 @@ so the HTML options also apply where appropriate.
    Meta data for the guide element of :file:`content.opf`.
    This is a sequence of tuples containing
    the *type*, the *uri* and the *title* of the optional guide information.
+   The *uri* must refer to a file within the EPUB output directory.
+   Sphinx preserves the URI in the guide and uses the decoded path without
+   its query or fragment to identify the file in the archive.
    See `the OPF documentation <https://idpf.org/epub>`_ for details.
    If possible, default entries for the *cover* and *toc* types
    are automatically inserted.

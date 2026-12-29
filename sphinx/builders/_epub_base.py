@@ -5,11 +5,12 @@ from __future__ import annotations
 import html
 import os
 import os.path
+import posixpath
 import re
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from docutils import nodes
@@ -18,6 +19,7 @@ from docutils.utils import smartquotes
 from sphinx import addnodes
 from sphinx.builders.html import StandaloneHTMLBuilder
 from sphinx.builders.html._build_info import BuildInfo
+from sphinx.errors import ConfigError
 from sphinx.locale import __
 from sphinx.util import logging
 from sphinx.util._pathlib import _StrPath
@@ -124,6 +126,30 @@ ssp = sphinx_smarty_pants
 
 
 # The epub publisher
+
+
+def _uri_path(uri: str) -> str:
+    """Map equivalent local EPUB references to the same archive member."""
+    path = uri.partition('#')[0].partition('?')[0]
+    return posixpath.normpath(unquote(path).replace(os.sep, '/'))
+
+
+def _guide_file(uri: str, outdir: Path) -> str:
+    """Resolve a guide URI to a local archive member before opening it."""
+    name = _uri_path(uri)
+    # Archive members must be relative on both POSIX and Windows.
+    path = PureWindowsPath(name)
+    if (
+        urlsplit(uri).scheme
+        or path.anchor
+        or '..' in path.parts
+        or name == '.'
+        or '\x00' in name
+        or not (outdir / name).resolve().is_relative_to(outdir.resolve())
+    ):
+        msg = __('epub_guide URI %r must refer to a local output file')
+        raise ConfigError(msg % uri)
+    return name
 
 
 class EpubBuilder(StandaloneHTMLBuilder):
@@ -659,9 +685,9 @@ class EpubBuilder(StandaloneHTMLBuilder):
         auto_add_toc = True
         if self.config.epub_guide:
             for type, uri, title in self.config.epub_guide:
-                file = uri.split('#')[0]
-                if file not in self.files:
-                    self.files.append(file)
+                member = _guide_file(uri, self.outdir)
+                if member not in self.files:
+                    self.files.append(member)
                 if type == 'cover':
                     auto_add_cover = False
                 if type == 'toc':
