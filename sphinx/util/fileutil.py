@@ -141,6 +141,7 @@ def copy_asset(
                 src, dest.parent, context=context, renderer=renderer, force=force
             )
         except Exception as exc:
+            # Direct file copies propagate errors. Only directory walks use onerror.
             if onerror and src != source:
                 onerror(os.fspath(src), exc)
             else:
@@ -150,7 +151,10 @@ def copy_asset(
 def _asset_files(
     source: Path, destination: Path, excluded: PathMatcher
 ) -> Iterator[tuple[Path, Path]]:
-    """Create asset directories and yield source files and their output paths."""
+    """Create asset directories and yield sources and their copy destinations.
+
+    Rendering a template may still change the destination's basename.
+    """
     ensuredir(destination)
     if source.is_file():
         yield source, destination / source.name

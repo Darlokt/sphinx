@@ -699,19 +699,21 @@ class StandaloneHTMLBuilder(Builder):
             for pagename, context, template in pagelist:
                 path = self.get_output_path(pagename).resolve()
                 exclusive = context.get('html_exclusive_page') is True
-                previous = destinations.get(path)
-                if previous is not None and (exclusive or previous[1]):
-                    msg = __('Extension pages %r and %r both write to %s') % (
-                        previous[0],
-                        pagename,
-                        path,
-                    )
-                    raise ExtensionError(msg)
+                if path in destinations:
+                    previous_name, previous_exclusive = destinations[path]
+                    if exclusive or previous_exclusive:
+                        msg = __('Extension pages %r and %r both write to %s') % (
+                            previous_name,
+                            pagename,
+                            path,
+                        )
+                        raise ExtensionError(msg)
                 if exclusive and self._is_extra_file(path):
                     msg = __(
                         'Extension page %r would overwrite an extra file at %s'
                     ) % (pagename, path)
                     raise ExtensionError(msg)
+
                 destinations[path] = pagename, exclusive
                 self.handle_page(pagename, context, template)
 

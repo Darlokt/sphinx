@@ -350,7 +350,7 @@ class EpubBuilder(StandaloneHTMLBuilder):
         if ':' not in target:
             return target
         # The owner may be unchanged or written by a different process.
-        # Only targets and signatures participate in fix_ids().
+        # Match exactly the elements that fix_ids() updates via _id_nodes().
         if docname not in self._converted_ids:
             tree = self.env.get_doctree(docname)
             self._converted_ids[docname] = {
@@ -655,31 +655,8 @@ class EpubBuilder(StandaloneHTMLBuilder):
         }
         return metadata
 
-    def build_content(self) -> None:
-        """Write the metainfo file content.opf It contains bibliographic data,
-        a file list and the spine (the reading order).
-        """
-        logger.info(__('writing content.opf file...'))
-        metadata = self.content_metadata()
-
-        # files
-        self.files: list[str] = []
-        self.ignored_files = [
-            '.buildinfo',
-            '.buildinfo.bak',
-            'mimetype',
-            'content.opf',
-            'toc.ncx',
-            'META-INF/container.xml',
-            'Thumbs.db',
-            'ehthumbs.db',
-            '.DS_Store',
-            'nav.xhtml',
-            self.config.epub_basename + '.epub',
-            *sorted(self._omitted_files),
-        ]
-        if not self.use_index:
-            self.ignored_files.append('genindex' + self.out_suffix)
+    def _manifest_files(self) -> Iterator[tuple[str, str]]:
+        """Yield archive members and media types, recording retired pages."""
         for root, dirs, files in os.walk(self.outdir):
             root_path = Path(root)
             dirs[:] = sorted(d for d in dirs if root_path / d != self.doctreedir)
@@ -703,15 +680,43 @@ class EpubBuilder(StandaloneHTMLBuilder):
                             subtype='unknown_project_files',
                         )
                     continue
-                item = ManifestItem(
-                    html.escape(quote(filename)),
-                    html.escape(self.make_id(filename)),
-                    html.escape(self.media_types[ext]),
-                )
-                metadata['manifest_items'].append(item)
-                self.files.append(filename)
+                yield filename, self.media_types[ext]
 
-        # spine
+    def build_content(self) -> None:
+        """Write the metadata, manifest and reading order to content.opf."""
+        logger.info(__('writing content.opf file...'))
+        metadata = self.content_metadata()
+
+        self.files: list[str] = []
+        # The scan also skips files packaged separately, such as nav.xhtml.
+        # Only _omitted_files must be excluded from navigation as well.
+        self.ignored_files = [
+            '.buildinfo',
+            '.buildinfo.bak',
+            'mimetype',
+            'content.opf',
+            'toc.ncx',
+            'META-INF/container.xml',
+            'Thumbs.db',
+            'ehthumbs.db',
+            '.DS_Store',
+            'nav.xhtml',
+            self.config.epub_basename + '.epub',
+            *sorted(self._omitted_files),
+        ]
+        if not self.use_index:
+            self.ignored_files.append('genindex' + self.out_suffix)
+
+        for filename, media_type in self._manifest_files():
+            item = ManifestItem(
+                html.escape(quote(filename)),
+                html.escape(self.make_id(filename)),
+                html.escape(media_type),
+            )
+            metadata['manifest_items'].append(item)
+            self.files.append(filename)
+
+        # Build navigation after the scan has identified retired pages.
         self.get_toc()
         spinefiles = set()
         for refnode in self.refnodes:

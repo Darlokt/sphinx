@@ -29,7 +29,7 @@ class DirectoryHTMLBuilder(StandaloneHTMLBuilder):
         if docname == 'index':
             return ''
         if docname.endswith(SEP + 'index'):
-            return quote(docname[:-5])  # up to sep
+            return quote(docname.removesuffix('index'))
         return quote(docname) + SEP
 
     def get_output_path(self, page_name: str, /) -> Path:

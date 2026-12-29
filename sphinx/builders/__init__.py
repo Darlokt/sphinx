@@ -476,6 +476,9 @@ class Builder:
 
         Store all environment docnames in the canonical format (ie using SEP as
         a separator in place of os.path.sep).
+
+        Return the names of documents read and those that ``env-updated``
+        handlers explicitly requested to rewrite.
         """
         logger.info(bold(__('updating environment: ')), nonl=True)
 
@@ -730,13 +733,13 @@ class Builder:
         if build_docnames is None or build_docnames == ['__all__']:
             # build_all
             build_docnames = env.found_docs
+
+        docnames = set(build_docnames)
         if method == 'update':
-            # build updated ones as well
-            docnames = set(build_docnames) | set(updated_docnames)
+            docnames.update(updated_docnames)
         elif method == 'specific':
-            docnames = set(build_docnames) | self._write_dependencies
-        else:
-            docnames = set(build_docnames)
+            docnames.update(self._write_dependencies)
+
         if docnames:
             logger.debug(__('docnames to write: %s'), ', '.join(sorted(docnames)))
         else:
