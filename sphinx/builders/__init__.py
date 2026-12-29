@@ -520,7 +520,8 @@ class Builder:
         else:
             par_ok = False
 
-        if par_ok:
+        # A single reader would only send the whole environment back to us.
+        if par_ok and len(docnames) > 1:
             self._read_parallel(docnames, nproc=self._app.parallel)
         else:
             self._read_serial(docnames)
@@ -716,6 +717,8 @@ class Builder:
     ) -> None:
         """Write builder specific output files."""
         env = self.env
+        # Some builders report failed writes as warnings and keep building.
+        self._write_failed = False
 
         # Allow any extensions to perform setup for writing
         self.events.emit('write-started', self)
@@ -785,10 +788,11 @@ class Builder:
                 _write_docname(docname, env=self.env, builder=self, tags=self.tags)
 
     def _write_parallel(self, docnames: Sequence[str], nproc: int) -> None:
-        def write_process(docs: list[tuple[str, nodes.document]]) -> None:
+        def write_process(docs: list[tuple[str, nodes.document]]) -> bool:
             self.phase = BuildPhase.WRITING
             for docname, doctree in docs:
                 self.write_doc(docname, doctree)
+            return self._write_failed
 
         # warm up caches/compile templates using the first document
         firstname, docnames = docnames[0], docnames[1:]
@@ -807,7 +811,8 @@ class Builder:
             self.config.verbosity,
         )
 
-        def on_chunk_done(args: list[tuple[str, nodes.document]], result: None) -> None:
+        def on_chunk_done(args: list[tuple[str, nodes.document]], failed: bool) -> None:
+            self._write_failed |= failed
             next(progress)
 
         self.phase = BuildPhase.RESOLVING

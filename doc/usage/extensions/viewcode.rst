@@ -178,6 +178,12 @@ each output directory, builder and file suffix. If it cannot read an existing
 record or mark changed documents for a possible retry, the build stops
 before writing output. If a record is corrupt, remove it and rebuild all
 documents with :option:`sphinx-build -a`.
+
+The built-in HTML, directory HTML and EPUB builders retry pending link
+changes if rendering or writing a page fails, including in a parallel build.
+Unrelated warnings do not trigger this retry unless warnings are treated
+as errors.
+
 For modules imported from a ZIP file, the archive is the file dependency.
 
 Viewcode queries source providers and resolves live Python objects again on

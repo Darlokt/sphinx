@@ -17,6 +17,10 @@ Deprecated
 Features added
 --------------
 
+* Builders: Read a single outdated document in the main process even with
+  multiple jobs, avoiding a redundant transfer of the build environment.
+* Events: Avoid formatting event arguments when debug logging is inactive.
+* HTML: Reduce memory used to track files copied from ``html_extra_path``.
 * HTML: Allow ``html-collect-pages`` handlers to request output collision
   checks and limit EPUB inclusion to pages generated in the current build.
 * viewcode: Add rich source and source-location events, explicit whole-module
@@ -36,6 +40,8 @@ Features added
 Bugs fixed
 ----------
 
+* viewcode: Avoid repeatedly rewriting documents after unrelated warnings
+  while retaining retries for failed HTML page writes in parallel builds.
 * dirhtml: Quote special characters in page URLs, including links to
   virtual viewcode modules whose names contain a hash sign.
 * Builders: Honor explicit rewrite requests from ``env-updated`` when

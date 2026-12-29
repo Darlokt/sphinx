@@ -144,7 +144,7 @@ class StandaloneHTMLBuilder(Builder):
         self._sources_dir = Path(self.outdir / '_sources')
         self._downloads_dir = Path(self.outdir / '_downloads')
         self._images_dir = Path(self.outdir / '_images')
-        self._extra_files: set[Path] = set()
+        self._extra_files: set[str] = set()
 
         # CSS files
         self._css_files: list[_CascadingStyleSheet] = []
@@ -951,8 +951,8 @@ class StandaloneHTMLBuilder(Builder):
             logger.warning(__('cannot copy static file %r'), err)
 
     def _is_extra_file(self, path: Path) -> bool:
-        """Check whether html_extra_path supplies this output file."""
-        return path in self._extra_files
+        """Check whether html_extra_path supplies this resolved output path."""
+        return os.path.normcase(path) in self._extra_files
 
     def copy_extra_files(self) -> None:
         """Copy html_extra_path files."""
@@ -965,7 +965,9 @@ class StandaloneHTMLBuilder(Builder):
                     for src, dest in _asset_files(source, self.outdir, excluded):
                         if src.exists():
                             copyfile(src, dest, force=True)
-                            self._extra_files.add(dest.resolve())
+                            self._extra_files.add(
+                                os.path.normcase(os.path.realpath(dest))
+                            )
         except OSError as err:
             logger.warning(__('cannot copy extra file %r'), err)
 
@@ -1230,6 +1232,7 @@ class StandaloneHTMLBuilder(Builder):
         try:
             output = self._render_page(templatename, ctx)
         except UnicodeError:
+            self._write_failed = True
             logger.warning(
                 __(
                     'a Unicode error occurred when rendering the page %s. '
@@ -1270,6 +1273,7 @@ class StandaloneHTMLBuilder(Builder):
                 output, encoding=ctx['encoding'], errors='xmlcharrefreplace'
             )
         except OSError as err:
+            self._write_failed = True
             logger.warning(__('error writing file %s: %s'), output_path, err)
         if self.copysource and ctx.get('sourcename'):
             # copy the source file for the "show source" link

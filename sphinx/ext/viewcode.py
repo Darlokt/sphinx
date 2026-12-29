@@ -1243,9 +1243,24 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
 
 def build_finished(app: Sphinx, exception: Exception | None) -> None:
     run = _run(app)
-    if exception is not None or app._warncount or app.statuscode or not run.collected:
+    if exception is not None or app.statuscode or not run.collected:
         return
-    if is_supported_builder(app.env._builder_cls, app.config.viewcode_enable_epub):
+    if app.builder._write_failed:
+        return
+    if app._warncount:
+        from sphinx.builders.dirhtml import DirectoryHTMLBuilder
+        from sphinx.builders.epub3 import Epub3Builder
+        from sphinx.builders.html import StandaloneHTMLBuilder
+
+        # Other writers may report a failed write only through a warning.
+        # Sphinx sets the exit status for -W after build-finished.
+        if app._fail_on_warnings or type(app.builder) not in {
+            StandaloneHTMLBuilder,
+            DirectoryHTMLBuilder,
+            Epub3Builder,
+        }:
+            return
+    elif is_supported_builder(app.env._builder_cls, app.config.viewcode_enable_epub):
         _prune_highlights(app)
     if run.link_signatures is not None:
         try:

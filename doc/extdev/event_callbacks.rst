@@ -287,6 +287,11 @@ Here is a more detailed list of these events.
    This event is only emitted when parallel reading of documents is enabled.  It
    is emitted once for every subprocess that has read some documents.
 
+   .. versionchanged:: 9.3
+      If only one document remains after :event:`env-before-read-docs`,
+      Sphinx reads it in the main process even with multiple jobs.
+      No merge event is emitted for that document.
+
    You must handle this event in an extension that stores data in the
    environment in a custom location.  Otherwise the environment in the main
    process will not be aware of the information stored in the subprocess.

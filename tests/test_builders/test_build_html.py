@@ -908,3 +908,23 @@ def test_html_collector_extra_collision(app: SphinxTestApp) -> None:
     app.config.exclude_patterns = ['**/pages']
     app.build()
     assert 'Collector' in page.read_text()
+
+
+@pytest.mark.sphinx('html', testroot='basic', srcdir='collector-symlink')
+def test_html_extra_file_symlink(app: SphinxTestApp) -> None:
+    extra = app.srcdir / 'assets'
+    extra.mkdir()
+    (extra / 'alias.html').write_bytes(b'Extra')
+    app.config.html_extra_path = ['assets']
+    page = app.outdir / 'page.html'
+    try:
+        (app.outdir / 'alias.html').symlink_to(page)
+    except OSError as exc:
+        pytest.skip(f'Cannot create symlinks: {exc}')
+    app.connect(
+        'html-collect-pages',
+        lambda _app: [('page', {'html_exclusive_page': True}, 'page.html')],
+    )
+    with pytest.raises(ExtensionError, match='would overwrite an extra file'):
+        app.build()
+    assert page.read_bytes() == b'Extra'
