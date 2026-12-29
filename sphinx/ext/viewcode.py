@@ -502,13 +502,21 @@ def make_source_link(
     Provide source through either source event to avoid importing the module.
     """
     _module_page(modname)
-    if (fullname is not None and not fullname) or (
-        fullname is None and target_id is not None
-    ):
+    if fullname is not None and not fullname:
+        raise ExtensionError(__('A viewcode object name must not be empty'))
+    if fullname is None and target_id is not None:
         raise ExtensionError(
             __('A whole-module viewcode request cannot have an object target')
         )
-    return _pending_link(app, _Request(modname, fullname, target_id, explicit=True))
+    return _pending_link(
+        app,
+        _Request(
+            _plain_string(modname),
+            _plain_string(fullname) if fullname is not None else None,
+            _plain_string(target_id) if target_id is not None else None,
+            explicit=True,
+        ),
+    )
 
 
 def _pending_link(app: Sphinx, request: _Request) -> viewcode_anchor:
@@ -551,6 +559,15 @@ class _CollectSourceLinks(SphinxTransform):
             target = (
                 self.document.ids.get(request.target_id) if request.target_id else None
             )
+            if request.explicit and request.target_id is not None and target is None:
+                logger.warning(
+                    __('Unknown viewcode documentation target %r, omitting backlink'),
+                    request.target_id,
+                    location=docname,
+                    type='viewcode',
+                    subtype='target',
+                )
+                request = request._replace(target_id=None)
             request = request._replace(
                 conditions=_conditions(node),
                 target_conditions=_conditions(target) if target is not None else (),
@@ -949,6 +966,31 @@ def is_supported_builder(builder: type[Builder], viewcode_enable_epub: bool) -> 
     )
 
 
+def _legacy_link(
+    node: viewcode_anchor, plan: _PublicationPlan, env: BuildEnvironment
+) -> tuple[str, str] | None:
+    page, fragment = node['reftarget'], node['refid']
+    if (
+        not page.startswith(OUTPUT_DIRNAME + '/')
+        or page in env.found_docs
+        or page in env.config.html_additional_pages
+        or (page == _OVERVIEW_PAGE and plan.pages and not fragment)
+    ):
+        return page, fragment
+    module = page.removeprefix(OUTPUT_DIRNAME + '/').replace('/', '.')
+    published = plan.pages.get(module)
+    if published is not None and (not fragment or fragment in published.tags):
+        return page, fragment
+    logger.warning(
+        __('Unpublished viewcode destination %r, use make_source_link() while reading'),
+        page + ('#' + fragment if fragment else ''),
+        location=node['refdoc'],
+        type='viewcode',
+        subtype='anchor',
+    )
+    return None
+
+
 class ViewcodeAnchorTransform(SphinxPostTransform):
     """Resolve pending requests against the finalized publication plan."""
 
@@ -959,14 +1001,17 @@ class ViewcodeAnchorTransform(SphinxPostTransform):
             self.env._builder_cls, self.config.viewcode_enable_epub
         )
         plan = _run(self.env._app).plan
-        links = plan.links if plan is not None else {}
         for node in list(self.document.findall(viewcode_anchor)):
             request = node.get('request')
-            link = links.get((node['refdoc'], request)) if request is not None else None
-            if supported and (link is not None or request is None):
-                page, fragment = (
-                    link if link is not None else (node['reftarget'], node['refid'])
+            link = None
+            if supported and plan is not None:
+                link = (
+                    plan.links.get((node['refdoc'], request))
+                    if request is not None
+                    else _legacy_link(node, plan, self.env)
                 )
+            if link is not None:
+                page, fragment = link
                 inline = nodes.inline('', _('[source]'), classes=['viewcode-link'])
                 node.replace_self(
                     make_refnode(

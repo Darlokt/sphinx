@@ -249,7 +249,9 @@ Extension interfaces
    after the event. Discarding the node leaves no request.
    ``fullname=None`` requests the complete module, including modules without
    object tags. For object links, ``target_id`` may identify an existing
-   documentation target; it must not be a guessed Python object name.
+   documentation target. If the ID is missing when collection runs, viewcode
+   warns (``viewcode.target``) and omits the backlink. The source link can
+   still be generated.
    Whole-module requests do not take an object target.
 
 .. autofunction:: sphinx.ext.viewcode.get_source_pages
@@ -365,7 +367,11 @@ Migrating private integrations
 Extensions that wrote tuples to request whole-module pages should supply source
 through the source events and insert nodes from :func:`make_source_link` while
 reading the document. Constructing a raw ``viewcode_anchor`` alone does not
-register publication. Source-menu extensions should query
+register publication. When resolving a raw node pointing to an unpublished
+viewcode page or fragment under ``_modules/``, viewcode warns
+(``viewcode.anchor``) and removes the link. Extensions that generate their
+own pages should use ordinary reference nodes for them.
+Source-menu extensions should query
 :func:`get_source_pages` instead of interpreting cache membership.
 
 Workarounds that discard empty cache entries or replace a module-wide backlink

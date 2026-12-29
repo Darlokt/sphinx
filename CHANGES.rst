@@ -12,6 +12,8 @@ Incompatible changes
   the documented source-link and source-page query interfaces. Source providers
   must supply consistent module snapshots during a build. On incremental
   builds source and resolution callbacks can run before any document is read.
+  Raw anchors targeting unpublished viewcode pages or fragments now produce
+  a warning and are removed.
 
 Deprecated
 ----------
