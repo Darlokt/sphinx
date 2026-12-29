@@ -23,6 +23,9 @@ Bugs fixed
 * dirhtml: Quote special characters in page URLs, including directory indexes.
 * EPUB: Resolve equivalent ``epub_guide`` URIs to a single archive member
   and reject guide paths outside the output directory.
+* #14675: viewcode: Do not generate module pages or index entries when no
+  documented objects link to them.
+  Patch by Kilian Paul
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade
