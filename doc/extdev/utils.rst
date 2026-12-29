@@ -63,6 +63,23 @@ Python source analysis
       returns ``None``. Pass ``first_line=C.x.fget.__code__.co_firstlineno``
       to select the active getter.
 
+      For example, a property with a getter and a setter has two source ranges.
+
+      .. code-block:: python
+
+         from sphinx.pycode import ModuleAnalyzer
+
+         source = """class C:
+             @property
+             def x(self): return self._x
+
+             @x.setter
+             def x(self, value): self._x = value
+         """
+         analyzer = ModuleAnalyzer.for_string(source, 'example')
+         assert analyzer.find_definition('C.x', accessor='getter') == ('def', 2, 3)
+         assert analyzer.find_definition('C.x', accessor='setter') == ('def', 5, 6)
+
       A line inside a recognized setter cannot select it as a getter.
       For a property built with ``property(func)``, the function has no
       accessor decorator. Supply a line in the function to identify it.
