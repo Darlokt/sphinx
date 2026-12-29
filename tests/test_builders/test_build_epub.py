@@ -20,8 +20,9 @@ from sphinx.errors import ConfigError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from typing import Self
+    from typing import Any, Self
 
+    from sphinx.application import Sphinx
     from sphinx.testing.util import SphinxTestApp
 
 
@@ -687,6 +688,109 @@ def test_epub_spine_idref_consistency(app: SphinxTestApp) -> None:
     # Note: Some EPUBs may intentionally reference the same file multiple times,
     # so this is logged as informational rather than a strict error
     assert len(duplicated_hrefs) == 0
+
+
+def _collected_pages(_app: Sphinx) -> list[tuple[str, dict[str, Any], str]]:
+    return [
+        (
+            'transient',
+            {'body': '<p id="anchor">Source</p>', 'epub_current_build_only': True},
+            'page.html',
+        ),
+        ('durable', {'body': 'Other'}, 'page.html'),
+    ]
+
+
+@pytest.mark.sphinx(
+    'epub',
+    testroot='basic',
+    srcdir='epub-page-membership',
+    confoverrides={'epub_guide': [('toc', 'nav.xhtml', 'Use Navigation')]},
+)
+def test_epub_page_membership(app: SphinxTestApp) -> None:
+    listener = app.connect('html-collect-pages', _collected_pages)
+    app.build()
+    app.disconnect(listener)
+    # A configured extra file can even be an exact copy of a previous page.
+    extra = app.srcdir / 'extra'
+    extra.mkdir()
+    (extra / 'copy.xhtml').write_bytes((app.outdir / 'transient.xhtml').read_bytes())
+    app.config.html_extra_path = ['extra']
+    (app.outdir / '.buildinfo.bak').touch()
+    app.build()
+    opf = (app.outdir / 'content.opf').read_text()
+    assert 'href="nav.xhtml"' in opf
+    assert 'Use Navigation' in opf
+    assert 'href="transient.xhtml"' not in opf
+    assert 'href="copy.xhtml"' in opf
+    assert 'href="durable.xhtml"' in opf
+    assert 'unknown mimetype' not in app.warning.getvalue()
+
+
+@pytest.mark.sphinx('epub', testroot='basic', srcdir='epub-page-replacement')
+def test_epub_page_replacement(app: SphinxTestApp) -> None:
+    (app.srcdir / 'other.rst').write_text(':orphan:\n\nOther\n=====\n')
+    listener = app.connect('html-collect-pages', _collected_pages)
+    app.build()
+    app.disconnect(listener)
+    (app.srcdir / 'transient.rst').write_text(':orphan:\n\nNew owner\n=========\n')
+    (app.srcdir / 'other.rst').write_text(
+        ':orphan:\n\nUnrelated edit\n==============\n'
+    )
+    app.build(filenames=[app.srcdir / 'index.rst'])
+    with ZipFile(app.outdir / f'{app.config.epub_basename}.epub') as book:
+        assert b'New owner' in book.read('transient.xhtml')
+        assert b'Other' in book.read('other.xhtml')
+
+
+@pytest.mark.sphinx('epub', testroot='basic', srcdir='epub-page-encoding')
+def test_epub_page_encoding(app: SphinxTestApp) -> None:
+    app.config.html_output_encoding = 'utf-16'
+    listener = app.connect('html-collect-pages', _collected_pages)
+    app.build()
+    app.disconnect(listener)
+    app.config.html_output_encoding = 'utf-8'
+    app.build()
+    with ZipFile(app.outdir / f'{app.config.epub_basename}.epub') as book:
+        assert 'transient.xhtml' not in book.namelist()
+        assert 'durable.xhtml' in book.namelist()
+
+
+@pytest.mark.sphinx(
+    'epub',
+    testroot='basic',
+    srcdir='epub-page-navigation',
+    confoverrides={
+        'epub_guide': [('toc', './transient.xhtml#anchor', 'Source')],
+        'epub_pre_files': [('./transient.xhtml', 'Source')],
+        'epub_post_files': [
+            ('sub/../transient.xhtml#anchor', 'Anchor'),
+            ('durable.xhtml', 'Other'),
+        ],
+    },
+)
+@pytest.mark.parametrize('scope', ['default', 'includehidden'])
+def test_epub_page_navigation(app: SphinxTestApp, scope: str) -> None:
+    app.config.epub_tocscope = scope
+    listener = app.connect('html-collect-pages', _collected_pages)
+    app.build()
+    with ZipFile(app.outdir / f'{app.config.epub_basename}.epub') as book:
+        assert b'transient.xhtml#anchor' in book.read('nav.xhtml')
+        assert book.namelist().count('transient.xhtml') == 1
+    app.disconnect(listener)
+    if scope == 'includehidden':
+        app.config.epub_exclude_files = ['transient.xhtml']
+    app.build()
+    with ZipFile(app.outdir / f'{app.config.epub_basename}.epub') as book:
+        assert 'transient.xhtml' not in book.namelist()
+        for filename in ('nav.xhtml', 'toc.ncx', 'content.opf'):
+            data = book.read(filename)
+            assert b'transient.xhtml' not in data
+            assert b'durable.xhtml' in data
+        opf = EPUBElementTree.fromstring(book.read('content.opf'))
+        ids = {item.get('id') for item in opf.find('./idpf:manifest')}
+        assert all(item.get('idref') in ids for item in opf.find('./idpf:spine'))
+        assert opf.find('./idpf:guide/idpf:reference').get('href') == 'index.xhtml'
 
 
 @pytest.mark.sphinx('epub', testroot='basic', srcdir='epub-guide-navigation')

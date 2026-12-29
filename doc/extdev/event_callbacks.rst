@@ -394,6 +394,15 @@ These events are emitted by specific builders.
       an error if another collected page has the same output path or the page
       would overwrite a file supplied through :confval:`html_extra_path`.
 
+      When returning a complete set of pages on every build, set
+      ``epub_current_build_only`` to ``True`` in each page's context to omit
+      retired pages from future EPUB archives. The EPUB builder marks the
+      generated XHTML with a trailing comment. It also omits entries for
+      retired pages from :confval:`epub_pre_files`, :confval:`epub_post_files`
+      and :confval:`epub_guide` when generating navigation and the spine.
+      Other builders ignore this key.
+      Leave it unset for collectors that only return changed pages.
+
 .. event:: html-page-context (app, pagename, templatename, context, doctree)
 
    :param app: :class:`.Sphinx`

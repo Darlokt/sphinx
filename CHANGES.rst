@@ -17,7 +17,8 @@ Features added
 * Builders: Read a single outdated document in the main process even with
   multiple jobs, avoiding a redundant transfer of the build environment.
 * HTML: Reduce memory used to track files copied from ``html_extra_path``.
-* HTML: Allow collectors to reserve their output paths.
+* HTML: Allow ``html-collect-pages`` handlers to request output collision
+  checks and limit EPUB inclusion to pages generated in the current build.
 
 Bugs fixed
 ----------
@@ -39,6 +40,10 @@ Bugs fixed
 
 * HTML: Detect collisions between exclusive extension pages and copied
   extra files even when exclusion patterns match the source directory.
+
+* EPUB: Exclude nested doctree caches, build information backups and retired
+  viewcode pages from the archive. Omit retired pages from navigation and
+  the spine, and write documents replacing them during targeted builds.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

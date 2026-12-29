@@ -1232,7 +1232,7 @@ class StandaloneHTMLBuilder(Builder):
             ctx['css_files'] = sorted(css_files, key=lambda css: css.priority)
 
         try:
-            output = self.templates.render(templatename, ctx)
+            output = self._render_page(templatename, ctx)
         except UnicodeError:
             logger.warning(
                 __(
@@ -1281,6 +1281,9 @@ class StandaloneHTMLBuilder(Builder):
             source_file_path = self._sources_dir / sourcename
             source_file_path.parent.mkdir(parents=True, exist_ok=True)
             copyfile(self.env.doc2path(pagename), source_file_path, force=True)
+
+    def _render_page(self, templatename: str, ctx: dict[str, Any]) -> str:
+        return self.templates.render(templatename, ctx)
 
     def update_page_context(
         self, pagename: str, templatename: str, ctx: dict[str, Any], event_arg: Any

@@ -91,7 +91,6 @@ class Epub3Builder(_epub_base.EpubBuilder):
     # Finish by building the epub file
     def handle_finish(self) -> None:
         """Create the metainfo files and finally the epub."""
-        self.get_toc()
         self.build_mimetype()
         self.build_container()
         self.build_content()
