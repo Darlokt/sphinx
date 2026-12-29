@@ -29,7 +29,7 @@ from jinja2 import TemplateSyntaxError
 import sphinx
 from sphinx import addnodes
 from sphinx.errors import ExtensionError
-from sphinx.highlighting import _highlight_source as _highlight_html
+from sphinx.highlighting import _highlight_source_html
 from sphinx.locale import _, __
 from sphinx.pycode import ModuleAnalyzer, _source_definitions
 from sphinx.transforms import SphinxTransform
@@ -1099,7 +1099,7 @@ def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
         if path is not None:
             _write_highlight(path, identity, body)
 
-    return _highlight_html(
+    return _highlight_source_html(
         builder.highlighter,
         snapshot.code,
         language,

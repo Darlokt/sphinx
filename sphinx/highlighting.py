@@ -254,7 +254,7 @@ class PygmentsBridge:
             return formatter.get_style_defs() + _LATEX_ADD_STYLES
 
 
-def _highlight_source(
+def _highlight_source_html(
     bridge: PygmentsBridge,
     source: str,
     language: str,
@@ -264,7 +264,11 @@ def _highlight_source(
     read: Callable[[str], str | None],
     write: Callable[[str, str], None],
 ) -> str:
-    """Highlight a whole source file, preserving physical line positions."""
+    """Highlight a whole source file, preserving physical line positions.
+
+    For cacheable input, call ``read`` first. Only call ``write`` for that same
+    key after a cache miss and successful highlighting without a retry.
+    """
     options = dict(opts, stripnl=False, stripall=False)
     numbering = 'inline' if linenos else ''
     identity = _get_highlighting_fingerprint(
@@ -291,6 +295,7 @@ _BRIDGE_METHODS = (
     PygmentsBridge.get_formatter,
     PygmentsBridge.get_stylesheet,
 )
+_FINGERPRINT_VERSION = 2
 _SOURCE_LEXERS = {'python': PythonLexer, 'pycon': PythonConsoleLexer, 'none': TextLexer}
 
 
@@ -302,13 +307,7 @@ def _get_highlighting_fingerprint(
     linenos: bool,
     opts: dict[str, Any] | None = None,
 ) -> str | None:
-    """Identify the supported pure HTML operation, or decline reuse.
-
-    Theme styles may supply ordinary data. Custom executable highlighting
-    behavior keeps running normally rather than acquiring an implicit cache
-    contract. Recompute the effective style on each lookup so in-process
-    configuration changes are visible too.
-    """
+    """Return a cache key for supported HTML highlighting, or None for public dispatch."""
     if (
         type(bridge) is not PygmentsBridge
         or bridge.dest != 'html'
@@ -320,15 +319,18 @@ def _get_highlighting_fingerprint(
         )
     ):
         return None
+
     # Arbitrary options can install executable filters. Only reuse the known
     # line-preserving source mode, optionally with a fixed tab width.
+    tabsize = opts.get('tabsize', 0) if opts else 0
     if opts and (
         opts.keys() - {'stripnl', 'stripall', 'tabsize'}
         or opts.get('stripnl', False) is not False
         or opts.get('stripall', False) is not False
-        or type(opts.get('tabsize', 0)) is not int
+        or type(tabsize) is not int
     ):
         return None
+
     resolved = _lexer_name(source, language)
     factory = lexer_classes.get(resolved)
     if (
@@ -340,6 +342,7 @@ def _get_highlighting_fingerprint(
         or factory.keywords != {'stripnl': False}
     ):
         return None
+
     style = bridge.formatter_args['style']
     if (
         type(style) is not StyleMeta
@@ -347,11 +350,13 @@ def _get_highlighting_fingerprint(
         is not StyleMeta.style_for_token
     ):
         return None
+
+    # Recompute the effective style to catch in-process configuration changes.
     formatter = bridge.get_formatter(linenos='inline' if linenos else '')
     stylesheet = formatter.get_style_defs('.highlight')
     return json.dumps(
         (
-            2,
+            _FINGERPRINT_VERSION,
             sphinx.__version__,
             pygments.__version__,
             sys.implementation.name,
@@ -359,7 +364,7 @@ def _get_highlighting_fingerprint(
             sha256(source.encode(errors='surrogatepass')).hexdigest(),
             language,
             resolved,
-            opts.get('tabsize', 0) if opts else 0,
+            tabsize,
             linenos,
             style.__module__,
             style.__qualname__,

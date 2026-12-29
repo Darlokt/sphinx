@@ -17,7 +17,7 @@ from pygments.token import Name, Text
 from sphinx.highlighting import (
     PygmentsBridge,
     _get_highlighting_fingerprint,
-    _highlight_source,
+    _highlight_source_html,
 )
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ def test_source_highlighting_lines(ending: str) -> None:
     source = '\r\nvalue = """one\r\ntwo"""' + ending
     opts = {'stripnl': True, 'stripall': True}
     cache: dict[str, str] = {}
-    output = _highlight_source(
+    output = _highlight_source_html(
         PygmentsBridge(),
         source,
         'python',
@@ -85,7 +85,7 @@ def test_source_highlighting_lines(ending: str) -> None:
 def test_source_highlighting_recovery(logger: mock.Mock, language: str) -> None:
     write = mock.Mock()
     read = mock.Mock(return_value=None)
-    _highlight_source(
+    _highlight_source_html(
         PygmentsBridge(),
         'reST ``like`` text',
         language,
@@ -120,6 +120,7 @@ def test_source_highlighting_fingerprint(monkeypatch: pytest.MonkeyPatch) -> Non
     assert fingerprint != _get_highlighting_fingerprint(
         bridge, 'name\n', 'default', linenos=False
     )
+
     bridge.formatter_args['style'] = ThemeStyle
     before = _get_highlighting_fingerprint(bridge, 'name\n', 'python', linenos=True)
     monkeypatch.setattr(ThemeStyle, 'background_color', '#123456')
@@ -127,14 +128,21 @@ def test_source_highlighting_fingerprint(monkeypatch: pytest.MonkeyPatch) -> Non
     assert before is not None
     assert after is not None
     assert before != after
+
     monkeypatch.setattr(ThemeStyle, 'line_number_color', '#abcdef')
-    assert after != _get_highlighting_fingerprint(
-        bridge, 'name\n', 'python', linenos=True
-    )
+    changed = _get_highlighting_fingerprint(bridge, 'name\n', 'python', linenos=True)
+    assert changed is not None
+    assert changed != after
+
+
+def test_source_highlighting_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    bridge = PygmentsBridge('html')
+    before = _get_highlighting_fingerprint(bridge, 'name\n', 'python', linenos=False)
     monkeypatch.setattr(pygments, '__version__', 'changed')
-    assert fingerprint != _get_highlighting_fingerprint(
-        bridge, 'name\n', 'python', linenos=False
-    )
+    after = _get_highlighting_fingerprint(bridge, 'name\n', 'python', linenos=False)
+    assert before is not None
+    assert after is not None
+    assert before != after
 
 
 @pytest.mark.parametrize(
