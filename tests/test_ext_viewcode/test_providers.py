@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from sphinx.application import Sphinx
     from sphinx.ext.viewcode import _shared
     from sphinx.testing.util import SphinxTestApp
 
@@ -74,6 +75,13 @@ def test_viewcode_provider_strings_are_pickleable(tmp_path: Path) -> None:
     assert pickle.loads(pickle.dumps(snapshot)) == snapshot
 
 
+def test_viewcode_invalid_location(app: SphinxTestApp) -> None:
+    _write_api(app, '.. py:function:: name()\n   :module: facade\n')
+    app.connect('viewcode-follow-imported', lambda *_: 1)
+    with pytest.raises(ExtensionError, match='viewcode-follow-imported must return'):
+        app.build()
+
+
 def test_viewcode_legacy_events_keep_documented_names(app: SphinxTestApp) -> None:
     _write_api(app, '.. py:function:: Public.method()\n   :module: facade\n')
     app.connect('viewcode-follow-imported', lambda _app, _module, _fullname: 'virtual')
@@ -86,4 +94,42 @@ def test_viewcode_legacy_events_keep_documented_names(app: SphinxTestApp) -> Non
     )
     app.build(force_all=True)
     assert 'virtual.html#Public.method' in (app.outdir / 'zz-api.html').read_text()
+    _check_source_links(app)
+
+
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_provider_aliases(app: SphinxTestApp) -> None:
+    (app.srcdir / 'facade.py').write_text(
+        'from rewrite_example.core import helper as first, helper as second\n'
+    )
+    _write_api(
+        app,
+        '.. py:module:: facade\n\n.. py:function:: first()\n\n.. py:function:: second()\n',
+    )
+    tags: dict[str, _shared.SourceTag] = {'first': ('def', 1, 1)}
+
+    def source(_app: Sphinx, module: str) -> tuple[str, dict[str, _shared.SourceTag]]:
+        assert module == 'rewrite_example.core'
+        return 'first = helper\ndef helper(): pass\n', tags
+
+    app.connect('viewcode-find-source', source)
+    app.build()
+    api = app.outdir / 'zz-api.html'
+    page = app.outdir / '_modules/rewrite_example/core.html'
+    assert 'core.html#first"' in api.read_text()
+    assert 'zz-api.html#facade.first"' in page.read_text()
+    _check_source_links(app)
+
+    tags['helper'] = ('def', 2, 2)
+    app.build()
+    assert 'core.html#first"' in api.read_text()
+    assert 'core.html#helper"' in api.read_text()
+    assert 'zz-api.html#facade.second"' in page.read_text()
+    _check_source_links(app)
+
+    del tags['first']
+    app.build()
+    assert api.read_text().count('core.html#helper"') == 2
+    assert 'zz-api.html#facade.first"' in page.read_text()
+    assert not app.warning.getvalue()
     _check_source_links(app)

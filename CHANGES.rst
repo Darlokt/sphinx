@@ -28,10 +28,6 @@ Features added
 Bugs fixed
 ----------
 
-* viewcode: Avoid invoking descriptors when following imported members and
-  bound lookup of wrapped callables.
-* viewcode: Validate provider tags before saving them in the build environment.
-
 * pycode, viewcode: Preserve source line numbers and links after strings
   and comments containing Unicode line separators or form feeds.
 * pycode: Avoid treating continued matrix multiplication as a decorator for
@@ -62,6 +58,10 @@ Bugs fixed
   Avoid refreshing obsolete source requests when rereading a document.
 * viewcode: Track ZIP archives as source dependencies and expose
   ``get_source_pages()`` after planning.
+
+* viewcode: Bound wrapper resolution and preserve class and named-export source
+  identities. Tolerate unused unrenderable source tags from providers, and
+  validate selected source ranges before writing HTML.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

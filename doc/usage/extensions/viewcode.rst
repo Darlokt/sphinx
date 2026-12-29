@@ -102,6 +102,26 @@ Only requests visible under the current builder's :rst:dir:`only` conditions
 contribute to source pages. A source link can have no backlink if its target
 is hidden or the description uses ``:no-index:``.
 
+Imported and inherited members use their implementation's source identity,
+which may differ from the name used in the documentation. Standard callable
+wrappers are followed through ``__wrapped__`` to the original definition.
+Wrapper discovery uses explicitly present metadata and stops at cycles or
+excessively long chains. Attributes manufactured solely through dynamic lookup
+are not treated as wrapper metadata.
+
+For repeated definitions, runtime inspection uses the class or function's
+source line to locate the implementation. If the line is unavailable or
+matches no compatible definition and several candidates remain, viewcode
+omits the link. Without runtime hints, for example when following imported
+members is disabled, Python source analysis selects the last occurrence.
+Other named exports can use matching source tags from their implementation
+module.
+
+Properties prefer their getter, then their setter or deleter when no getter
+exists. Cached properties use their underlying function. Additional occurrences
+of a definition, such as a property's getter and setter, can have line-suffixed
+source fragments. The last definition keeps the original fragment.
+
 Incremental builds and publication
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
