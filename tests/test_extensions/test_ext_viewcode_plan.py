@@ -111,26 +111,38 @@ def test_viewcode_definition_kind() -> None:
 
 
 @pytest.mark.parametrize(
-    'tags',
+    ('tags', 'expected'),
     [
-        {'second': ('def', 4, 5), 'first': ('def', 1, 2)},
-        {'outer': ('class', 1, 6), 'inner': ('def', 2, 3)},
-        {'second': ('def', 1, 6), 'first': ('def', 1, 6)},
-        {'outer': ('class', 1, 99), 'inner': ('def', 2, 100)},
+        (
+            {'second': ('def', 4, 5), 'first': ('def', 1, 2)},
+            [('first', ('def', 1, 2)), ('second', ('def', 4, 5))],
+        ),
+        (
+            {'outer': ('class', 1, 6), 'inner': ('def', 2, 3)},
+            [('outer', ('class', 1, 6)), ('inner', ('def', 2, 3))],
+        ),
+        (
+            {'second': ('def', 1, 6), 'first': ('def', 1, 6)},
+            [('first', ('def', 1, 6)), ('second', ('def', 1, 6))],
+        ),
+        (
+            {'outer': ('class', 1, 99), 'inner': ('def', 2, 100)},
+            [('outer', ('class', 1, 6)), ('inner', ('def', 2, 6))],
+        ),
+        (
+            {'inner': ('def', 1, 3), 'outer': ('class', 1, 6)},
+            [('outer', ('class', 1, 6)), ('inner', ('def', 1, 3))],
+        ),
     ],
 )
-def test_viewcode_selected_ranges(tags: dict[str, viewcode.SourceTag]) -> None:
+def test_viewcode_selected_ranges(
+    tags: dict[str, viewcode.SourceTag],
+    expected: list[tuple[str, viewcode.SourceTag]],
+) -> None:
     before = tags.copy()
     ranges = viewcode._validated_ranges('virtual', 'line\n' * 6, tags)
     assert tags == before
-    assert all(1 <= start <= end <= 6 for _kind, start, end in ranges.values())
-    assert [tag[1] for tag in ranges.values()] == sorted(
-        tag[1] for tag in tags.values()
-    )
-    if 'first' in ranges:
-        assert list(ranges) == ['first', 'second']
-    else:
-        assert list(ranges) == ['outer', 'inner']
+    assert list(ranges.items()) == expected
 
 
 @pytest.mark.parametrize(

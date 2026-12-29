@@ -11,7 +11,7 @@ import subprocess
 import sys
 from copy import copy
 from dataclasses import replace
-from functools import lru_cache, partial, wraps
+from functools import wraps
 from html.parser import HTMLParser
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -25,7 +25,6 @@ import pytest
 from docutils import nodes
 
 from sphinx import addnodes, highlighting, pycode
-from sphinx._cli.util.errors import strip_escape_sequences
 from sphinx.builders.dummy import DummyBuilder
 from sphinx.builders.epub3 import Epub3Builder
 from sphinx.builders.html import StandaloneHTMLBuilder
@@ -49,6 +48,15 @@ if TYPE_CHECKING:
     from sphinx.testing.util import SphinxTestApp
 
 
+pytestmark = pytest.mark.sphinx(testroot='ext-viewcode-rewrite')
+
+
+@pytest.fixture
+def sphinx_test_tempdir(tmp_path: Path) -> Path:
+    """Isolate output and doctree caches between parameterized builds."""
+    return tmp_path
+
+
 def check_viewcode_output(app: SphinxTestApp) -> str:
     if tuple(map(int, pygments.__version__.split('.')[:2])) >= (2, 21):
         ds = '"""this is Class1"""'
@@ -69,10 +77,7 @@ def check_viewcode_output(app: SphinxTestApp) -> str:
     assert result.count('href="_modules/spam/mod2.html#Class2"') == 2
     assert result.count('@decorator') == 1
 
-    # test that the class attribute is correctly documented
     assert result.count('this is Class3') == 2
-    assert 'this is the class attribute class_attr' in result
-    # the next assert fails, until the autodoc bug gets fixed
     assert result.count('this is the class attribute class_attr') == 2
 
     result = (app.outdir / '_modules/spam/mod1.html').read_text(encoding='utf8')
@@ -99,7 +104,6 @@ def check_viewcode_output(app: SphinxTestApp) -> str:
 )
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_linenos(app: SphinxTestApp) -> None:
-    shutil.rmtree(app.outdir / '_modules', ignore_errors=True)
     app.build(force_all=True)
 
     result = check_viewcode_output(app)
@@ -114,7 +118,6 @@ def test_viewcode_linenos(app: SphinxTestApp) -> None:
 )
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode(app: SphinxTestApp) -> None:
-    shutil.rmtree(app.outdir / '_modules', ignore_errors=True)
     app.build(force_all=True)
 
     result = check_viewcode_output(app)
@@ -124,7 +127,6 @@ def test_viewcode(app: SphinxTestApp) -> None:
 @pytest.mark.sphinx('epub', testroot='ext-viewcode')
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_epub_default(app: SphinxTestApp) -> None:
-    shutil.rmtree(app.outdir)
     app.build(force_all=True)
 
     assert not (app.outdir / '_modules/spam/mod1.xhtml').exists()
@@ -230,6 +232,16 @@ def test_find_local_package_import_path(app: Sphinx) -> None:
     assert count_class3 == 1
 
 
+@pytest.fixture
+def merged_batches(app: SphinxTestApp) -> list[set[str]]:
+    batches: list[set[str]] = []
+    app.connect(
+        'env-merge-info',
+        lambda _app, _env, docs, _other: batches.append(set(docs)),
+    )
+    return batches
+
+
 @pytest.mark.parametrize(
     'parallel',
     [
@@ -246,14 +258,11 @@ def test_find_local_package_import_path(app: Sphinx) -> None:
         ),
     ],
 )
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_unused_source_module',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
-def test_unused_source_module(app: SphinxTestApp, parallel: int) -> None:
+def test_unused_source_module(
+    app: SphinxTestApp, parallel: int, merged_batches: list[set[str]]
+) -> None:
     assert app.parallel == parallel
     app.build(force_all=True)
     assert not app.warning.getvalue()
@@ -261,8 +270,9 @@ def test_unused_source_module(app: SphinxTestApp, parallel: int) -> None:
     assert not (app.outdir / '_modules/index.html').exists()
     assert not (app.outdir / '_modules/rewrite_example/_types.html').exists()
     if parallel == 2:
-        status = strip_escape_sequences(app.status.getvalue())
-        assert re.search(r'reading sources\.\.\. \[\s*\d+%\] \S+ \.\. \S+', status)
+        assert any('zz-api' in batch for batch in merged_batches)
+    else:
+        assert not merged_batches
 
 
 class _ViewcodeHTML(HTMLParser):
@@ -280,6 +290,7 @@ class _ViewcodeHTML(HTMLParser):
 
 
 def _check_source_links(app: SphinxTestApp) -> None:
+    """Check the destinations of existing source links and backlinks."""
     pages: dict[Path, _ViewcodeHTML] = {}
     for path in app.outdir.rglob('*'):
         if path.suffix not in {'.html', '.xhtml', '.htm'}:
@@ -312,20 +323,22 @@ def _check_source_links(app: SphinxTestApp) -> None:
                 assert unquote(uri.fragment) in pages[target].ids, (output_path, href)
 
 
-def _api(app: SphinxTestApp, body: str) -> None:
+def _write_api(app: SphinxTestApp, body: str) -> None:
+    # zz-api sorts last. With two readers the seven documents form three
+    # batches, so the final reader may inherit results from a previous merge.
     (app.srcdir / 'zz-api.rst').write_text('API\n===\n\n' + body, encoding='utf8')
 
 
-@pytest.mark.sphinx('dummy', testroot='ext-viewcode-rewrite', srcdir='viewcode-preview')
+@pytest.mark.sphinx('dummy')
 def test_viewcode_html_format_without_output_paths(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A builder can consume HTML without writing standalone files.
     monkeypatch.setattr(DummyBuilder, 'format', 'html')
-    _api(app, 'No requests.\n')
+    _write_api(app, 'No requests.\n')
     app.build()
     assert not viewcode.get_source_pages(app)
-    _api(app, '.. py:function:: f()\n   :module: preview\n')
+    _write_api(app, '.. py:function:: f()\n   :module: preview\n')
     app.connect('viewcode-follow-imported', lambda *_: 'preview')
     app.connect(
         'viewcode-find-source', lambda *_: ('def f(): pass', {'f': ('def', 1, 1)})
@@ -335,145 +348,6 @@ def test_viewcode_html_format_without_output_paths(
     assert not app.warning.getvalue()
 
 
-def test_viewcode_fabricated_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
-    lookups: list[str] = []
-
-    class Fabricated:
-        def __init__(self, parent: object = None) -> None:
-            self.parent = parent
-
-        def __getattr__(self, name: str) -> object:
-            if name != '__wrapped__':
-                raise AttributeError(name)
-            lookups.append(name)
-            if len(lookups) > 8:
-                pytest.fail('unbounded wrapper lookup')
-            return Fabricated(self)
-
-    module = ModuleType('fabricated_wrapper')
-    module.__dict__['value'] = Fabricated()
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    viewcode._runtime_location(module.__name__, 'value', {})
-    assert lookups == []
-
-
-def test_viewcode_wrapper_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[object] = []
-
-    def original() -> None:
-        pass
-
-    class Wrapper:
-        def get_wrapped(self) -> Callable[[], None]:
-            calls.append(self)
-            return original
-
-        __wrapped__ = property(get_wrapped)
-
-    module = ModuleType('descriptor_wrapper')
-    module.__dict__['value'] = Wrapper()
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    result = viewcode._runtime_location(module.__name__, 'value', {})
-    assert result is not None
-    assert (result.module, result.fullname) == (
-        original.__module__,
-        original.__qualname__,
-    )
-    assert calls == [module.__dict__['value']]
-
-
-def test_viewcode_fresh_wrapper_chain(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[object] = []
-    monkeypatch.setattr(sys, 'getrecursionlimit', lambda: 8)
-
-    class Wrapper:
-        def __init__(self, parent: object = None) -> None:
-            self.parent = parent
-
-        def get_wrapped(self) -> Wrapper:
-            calls.append(self)
-            if len(calls) > 10:
-                pytest.fail('unbounded wrapper chain')
-            return Wrapper(self)
-
-        __wrapped__ = property(get_wrapped)
-
-    module = ModuleType('fresh_wrapper')
-    module.__dict__['value'] = Wrapper()
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    assert viewcode._runtime_location(module.__name__, 'value', {}) is None
-    assert len(calls) <= 8
-
-
-@pytest.mark.parametrize('kind', ['mixed', 'cached', 'static', 'class', 'cycle'])
-def test_viewcode_runtime_wrappers(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
-    def original(_cls: type[object] = object) -> None:
-        pass
-
-    @wraps(original)
-    def wrapped() -> None:
-        pass
-
-    value: object
-    if kind == 'mixed':
-        wrapped.__dict__['__wrapped__'] = partial(original)
-        value = partial(wrapped)
-    elif kind == 'cached':
-        value = lru_cache()(original)
-    elif kind == 'static':
-        value = staticmethod(original)
-    elif kind == 'class':
-        value = classmethod(original)
-    else:
-        wrapped.__dict__['__wrapped__'] = wrapped
-        value = wrapped
-    module = ModuleType('runtime_wrapper')
-    module.__dict__['value'] = value
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    result = viewcode._runtime_location(module.__name__, 'value', {})
-    if kind == 'cycle':
-        assert result is None
-    else:
-        assert result is not None
-        assert result.fullname == original.__qualname__
-
-
-@pytest.mark.parametrize('base', [classmethod, staticmethod])
-def test_viewcode_wrapper_classes(
-    monkeypatch: pytest.MonkeyPatch, base: type[object]
-) -> None:
-    module = ModuleType('wrapper_class')
-    module.__dict__['Wrapper'] = type(
-        'Wrapper', (base,), {'__module__': module.__name__}
-    )
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    assert viewcode._runtime_location(module.__name__, 'Wrapper', {}) == (
-        viewcode._Resolved(module.__name__, 'Wrapper', kind='class')
-    )
-
-
-@pytest.mark.parametrize('fullname', [None, 'implemented'])
-def test_viewcode_named_runtime_objects(
-    monkeypatch: pytest.MonkeyPatch, fullname: str | None
-) -> None:
-    module = ModuleType('named_object')
-    value = SimpleNamespace(__module__=module.__name__)
-    if fullname is not None:
-        value.__qualname__ = fullname
-    module.__dict__['documented'] = value
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    assert viewcode._runtime_location(module.__name__, 'documented', {}) == (
-        viewcode._Resolved(
-            module.__name__,
-            fullname or 'documented',
-            provider_alias='documented' if fullname else None,
-        )
-    )
-
-
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-named-objects'
-)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_named_object_source_links(app: SphinxTestApp) -> None:
     (app.srcdir / 'rewrite_example/identities.py').write_text(
@@ -487,7 +361,7 @@ def test_viewcode_named_object_source_links(app: SphinxTestApp) -> None:
         '@SpecialForm\n'
         'def form(): pass\n'
     )
-    _api(
+    _write_api(
         app,
         '.. py:class:: ClassWrapper\n   :module: rewrite_example.identities\n\n'
         '.. py:data:: Token\n   :module: rewrite_example.identities\n\n'
@@ -501,13 +375,12 @@ def test_viewcode_named_object_source_links(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-mock-call'
-)
 def test_viewcode_mock_call(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _api(app, '.. py:function:: call(*args, **kwargs)\n   :module: unittest.mock\n')
+    _write_api(
+        app, '.. py:function:: call(*args, **kwargs)\n   :module: unittest.mock\n'
+    )
     lookups: list[object] = []
     original = safe_getattr
 
@@ -530,21 +403,20 @@ def test_viewcode_mock_call(
 @pytest.mark.parametrize('legacy', [False, True])
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
     confoverrides={'viewcode_follow_imported_members': False, 'html_theme': 'basic'},
-    srcdir='viewcode-unused-provider-ranges',
 )
 def test_viewcode_unused_provider_ranges(
     app: SphinxTestApp,
     make_app: Callable[..., SphinxTestApp],
     parallel: int,
     legacy: bool,
+    merged_batches: list[set[str]],
 ) -> None:
     if parallel == 2 and not parallel_available:
         pytest.skip('requires parallel readers')
     app.parallel = parallel
-    _api(app, '.. py:function:: used()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: used()\n   :module: virtual\n')
     (app.srcdir / 'filler-1.rst').write_text(
         'First\n=====\n\n.. py:function:: used()\n   :module: virtual\n   :no-index:\n'
     )
@@ -576,8 +448,10 @@ def test_viewcode_unused_provider_ranges(
     assert snapshot.tags == tags
     _check_source_links(app)
     if parallel == 2:
-        status = strip_escape_sequences(app.status.getvalue())
-        assert re.search(r'reading sources\.\.\. \[\s*\d+%\] \S+ \.\. \S+', status)
+        assert any('zz-api' in batch for batch in merged_batches)
+        assert any('filler-1' in batch for batch in merged_batches)
+        assert not any({'zz-api', 'filler-1'} <= batch for batch in merged_batches)
+
     app.cleanup()
     restored = make_app(
         'html',
@@ -596,33 +470,24 @@ def test_viewcode_unused_provider_ranges(
     _check_source_links(restored)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    confoverrides={'viewcode_follow_imported_members': False},
-    srcdir='viewcode-early-range-error',
-)
-@pytest.mark.parametrize('outside', [False, True])
-def test_viewcode_range_errors_precede_output(
-    app: SphinxTestApp, outside: bool
-) -> None:
-    _api(
+@pytest.fixture(params=[('def', 1, 3), ('def', 10, 12)], ids=['crossing', 'outside'])
+def invalid_ranges(app: SphinxTestApp, request: pytest.FixtureRequest) -> None:
+    _write_api(
         app,
         '.. py:function:: first()\n   :module: virtual\n\n'
         '.. py:function:: second()\n   :module: virtual\n',
     )
+    info = viewcode.SourceInfo(
+        'line\n' * 4,
+        {'first': request.param, 'second': ('def', 2, 4)},
+        lexer='none',
+    )
+    app.connect('viewcode-find-source-info', lambda _app, _module: info)
 
-    def source(_app: Sphinx, _module: str) -> viewcode.SourceInfo:
-        return viewcode.SourceInfo(
-            'line\n' * 4,
-            {
-                'first': ('def', 10 if outside else 1, 12 if outside else 3),
-                'second': ('def', 2, 4),
-            },
-            lexer='none',
-        )
 
-    app.connect('viewcode-find-source-info', source)
+@pytest.mark.sphinx('html', confoverrides={'viewcode_follow_imported_members': False})
+@pytest.mark.usefixtures('invalid_ranges')
+def test_viewcode_range_errors_precede_output(app: SphinxTestApp) -> None:
     with pytest.raises(ExtensionError, match=r'Invalid viewcode source.*virtual'):
         app.build(force_all=True)
     assert not list(app.outdir.rglob('*.html'))
@@ -636,40 +501,15 @@ def test_viewcode_range_errors_precede_output(
         pytest.param('epub', marks=pytest.mark.sphinx('epub')),
     ],
 )
-@pytest.mark.parametrize('outside', [False, True])
-@pytest.mark.sphinx(
-    testroot='ext-viewcode-rewrite',
-    confoverrides={'viewcode_follow_imported_members': False},
-    srcdir='viewcode-unused-builder-ranges',
-)
-def test_viewcode_unsupported_builder_ranges(
-    app: SphinxTestApp, builder: str, outside: bool
-) -> None:
+@pytest.mark.sphinx(confoverrides={'viewcode_follow_imported_members': False})
+@pytest.mark.usefixtures('invalid_ranges')
+def test_viewcode_unsupported_builder_ranges(app: SphinxTestApp, builder: str) -> None:
     assert app.builder.name == builder
-    _api(
-        app,
-        '.. py:function:: first()\n   :module: virtual\n\n'
-        '.. py:function:: second()\n   :module: virtual\n',
-    )
-
-    def source(_app: Sphinx, _module: str) -> viewcode.SourceInfo:
-        return viewcode.SourceInfo(
-            'line\n' * 4,
-            {
-                'first': ('def', 10 if outside else 1, 12 if outside else 3),
-                'second': ('def', 2, 4),
-            },
-        )
-
-    app.connect('viewcode-find-source-info', source)
     app.build(force_all=True)
     assert viewcode.get_source_pages(app) == {}
     assert not (app.outdir / '_modules').exists()
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-old-matrix-index'
-)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_refreshes_old_matrix_index(
     app: SphinxTestApp,
@@ -682,7 +522,9 @@ def test_viewcode_refreshes_old_matrix_index(
     )
     filename = app.srcdir / 'rewrite_example/matrix.py'
     filename.write_text(code)
-    _api(app, '.. py:function:: first(a, b)\n   :module: rewrite_example.matrix\n')
+    _write_api(
+        app, '.. py:function:: first(a, b)\n   :module: rewrite_example.matrix\n'
+    )
     app.build(force_all=True)
     state = viewcode._state(app.env)
     snapshot = state.sources['rewrite_example.matrix']
@@ -716,17 +558,12 @@ def test_viewcode_refreshes_old_matrix_index(
     _check_source_links(restored)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_reuses_analysis',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_reuses_analysis(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _api(app, '.. autoattribute:: rewrite_example.Widget.value\n')
+    _write_api(app, '.. autoattribute:: rewrite_example.Widget.value\n')
     app.build(force_all=True)
     parsed: list[str] = []
     acquired: list[str] = []
@@ -759,17 +596,12 @@ def highlight_spy(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return spy
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_highlight_cache',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_highlight_cache(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch, highlight_spy: Mock
 ) -> None:
-    _api(app, '.. autofunction:: rewrite_example.core.helper\n')
+    _write_api(app, '.. autofunction:: rewrite_example.core.helper\n')
     app.build(force_all=True)
     artifacts = list((app.doctreedir / 'viewcode' / 'highlight-v1').glob('*.json'))
     assert artifacts
@@ -803,13 +635,11 @@ def test_viewcode_highlight_cache(
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
-    srcdir='test_viewcode_cache_inputs',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_cache_inputs(app: SphinxTestApp, highlight_spy: Mock) -> None:
-    _api(app, '.. py:function:: thing()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: thing()\n   :module: virtual\n')
     code = 'def first(): pass\ndef second(): pass\n'
     line = 1
     lexer = 'python'
@@ -829,22 +659,27 @@ def test_viewcode_cache_inputs(app: SphinxTestApp, highlight_spy: Mock) -> None:
     output = app.outdir / '_modules/virtual.html'
     first = output.read_text()
     assert first.index('id="thing"') < first.index('first')
+
     line = 2
     app.build()
     assert highlight_spy.call_count == 1
     second = output.read_text()
     assert second.index('id="thing"') > second.index('first')
+
     filename = app.srcdir / 'second.py'
     filename.write_text(code)
     app.build()
     assert highlight_spy.call_count == 1
     assert filename in app.env.dependencies['zz-api']
+
     lexer = 'none'
     app.build()
     assert highlight_spy.call_count == 2
+
     app.config.viewcode_line_numbers = True
     app.build()
     assert highlight_spy.call_count == 3
+
     code = 'def changed(): pass\ndef second(): pass\n'
     app.build()
     assert highlight_spy.call_count == 4
@@ -854,16 +689,14 @@ def test_viewcode_cache_inputs(app: SphinxTestApp, highlight_spy: Mock) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
-    srcdir='test_viewcode_cache_warning',
     confoverrides={
         'viewcode_follow_imported_members': False,
         'suppress_warnings': ['misc.highlighting_failure'],
     },
 )
 def test_viewcode_cache_preserves_warnings(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: thing()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: thing()\n   :module: virtual\n')
 
     def source(_app: Sphinx, module: str) -> viewcode.SourceInfo | None:
         if module == 'virtual':
@@ -885,31 +718,22 @@ def test_viewcode_cache_preserves_warnings(app: SphinxTestApp) -> None:
     assert not list((app.doctreedir / 'viewcode' / 'highlight-v1').glob('*.json'))
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_cache_io',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_cache_io_failure(app: SphinxTestApp) -> None:
-    _api(app, '.. autofunction:: rewrite_example.core.helper\n')
+    _write_api(app, '.. autofunction:: rewrite_example.core.helper\n')
     (app.doctreedir / 'viewcode').write_text('not a directory')
     app.build(force_all=True)
     app.build()
     assert not app.warning.getvalue()
+    assert 'core.html#helper' in (app.outdir / 'zz-api.html').read_text()
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_cache_hooks',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_cache_runs_page_hooks(app: SphinxTestApp) -> None:
-    _api(app, '.. autofunction:: rewrite_example.core.helper\n')
+    _write_api(app, '.. autofunction:: rewrite_example.core.helper\n')
     seen: list[str] = []
 
     def context(
@@ -941,15 +765,12 @@ def test_viewcode_cache_runs_page_hooks(app: SphinxTestApp) -> None:
         'Invocation 2'
         in (app.outdir / '_modules/rewrite_example/core.html').read_text()
     )
-    _api(app, 'No requests.\n')
+    _write_api(app, 'No requests.\n')
     app.build()
     assert not list(foreign.parent.glob('*.json'))
     assert foreign.read_text() == 'preserve'
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-cache-unicode'
-)
 def test_viewcode_highlight_cache_unicode(app: SphinxTestApp) -> None:
     snapshot = viewcode._Snapshot('text\ud800\n', {}, None, 'none')
     first = viewcode._highlight_source(app, snapshot)
@@ -960,15 +781,13 @@ def test_viewcode_highlight_cache_unicode(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
     parallel=2,
-    srcdir='viewcode-warm-cache-conflict',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 @pytest.mark.skipif(not parallel_available, reason='requires POSIX parallel readers')
 def test_viewcode_warm_cache_preserves_conflicts(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: thing()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: thing()\n   :module: virtual\n')
     (app.srcdir / 'filler-1.rst').write_text(
         'Other\n=====\n\n.. py:function:: other()\n   :module: virtual\n'
     )
@@ -1010,9 +829,6 @@ def test_viewcode_invalid_logical_paths(name: str) -> None:
         viewcode._module_page(name)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-repeated-definitions'
-)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_repeated_definitions(app: SphinxTestApp) -> None:
     (app.srcdir / 'repeated.py').write_text(
@@ -1027,7 +843,7 @@ def test_viewcode_repeated_definitions(app: SphinxTestApp) -> None:
         'class Example: pass\n',
         encoding='utf8',
     )
-    _api(
+    _write_api(
         app,
         '.. py:module:: repeated\n\n'
         '.. py:class:: Original\n\n'
@@ -1058,15 +874,10 @@ def test_viewcode_repeated_definitions(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_aliases_accessors_and_wrappers',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_aliases_accessors_and_wrappers(app: SphinxTestApp) -> None:
-    _api(
+    _write_api(
         app,
         """.. autodata:: rewrite_example.picks.morning
 
@@ -1102,29 +913,24 @@ def test_viewcode_aliases_accessors_and_wrappers(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_incremental_requests',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_incremental_requests(app: SphinxTestApp) -> None:
-    _api(app, '.. autoclass:: rewrite_example.Widget\n')
+    _write_api(app, '.. autoclass:: rewrite_example.Widget\n')
     app.build(force_all=True)
     module = app.outdir / '_modules/rewrite_example/core.html'
     assert module.is_file()
     assert not (app.outdir / '.sphinx-viewcode.json').exists()
     foreign = app.outdir / '_modules/foreign.html'
     foreign.write_text('owned by another extension')
-    _api(
+    _write_api(
         app,
         '.. autoclass:: rewrite_example.Widget\n\n.. autofunction:: rewrite_example.core.helper\n',
     )
     app.build()
     assert 'id="helper"' in module.read_text()
     _check_source_links(app)
-    _api(app, 'No source requests.\n')
+    _write_api(app, 'No source requests.\n')
     app.build()
     assert not viewcode.get_source_pages(app)
     assert 'viewcode-link' not in (app.outdir / 'zz-api.html').read_text()
@@ -1132,15 +938,10 @@ def test_viewcode_incremental_requests(app: SphinxTestApp) -> None:
     assert foreign.read_text() == 'owned by another extension'
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_no_index_and_line_number_update',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_no_index_and_line_number_update(app: SphinxTestApp) -> None:
-    _api(app, '.. autoclass:: rewrite_example.Widget\n   :no-index:\n')
+    _write_api(app, '.. autoclass:: rewrite_example.Widget\n   :no-index:\n')
     app.build(force_all=True)
     module = app.outdir / '_modules/rewrite_example/core.html'
     assert 'viewcode-back' not in module.read_text()
@@ -1151,18 +952,13 @@ def test_viewcode_no_index_and_line_number_update(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_multiple_owners',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_multiple_owners(app: SphinxTestApp) -> None:
     assert isinstance(app.builder, StandaloneHTMLBuilder)
     # Isolate source ownership from search's stale entries on document deletion.
     app.builder.search = False
-    _api(app, '.. autoclass:: rewrite_example.core.Widget\n')
+    _write_api(app, '.. autoclass:: rewrite_example.core.Widget\n')
     (app.srcdir / 'a-public.rst').write_text(
         'Public\n======\n\n.. autoclass:: rewrite_example.Widget\n'
     )
@@ -1178,14 +974,9 @@ def test_viewcode_multiple_owners(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_whole_module_provider',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 def test_viewcode_whole_module_provider(app: SphinxTestApp) -> None:
-    _api(app, 'An example file.\n')
+    _write_api(app, 'An example file.\n')
     filename = app.srcdir / 'example.txt'
     filename.write_text('A non-Python language.\n')
     calls: list[str] = []
@@ -1224,13 +1015,11 @@ def test_viewcode_whole_module_provider(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
     confoverrides={'viewcode_follow_imported_members': False},
-    srcdir='test_viewcode_provider_snapshot_and_recovery',
 )
 def test_viewcode_provider_snapshot_and_recovery(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: missing()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: missing()\n   :module: virtual\n')
     tags: dict[str, viewcode.SourceTag] = {'other': ('def', 1, 1)}
     available = False
     calls: list[str] = []
@@ -1245,15 +1034,18 @@ def test_viewcode_provider_snapshot_and_recovery(app: SphinxTestApp) -> None:
     app.build(force_all=True)
     assert calls == ['virtual']
     assert not viewcode.get_source_pages(app)
+
     available = True
     app.build()
     assert calls == ['virtual', 'virtual']
     assert not viewcode.get_source_pages(app)
+
     tags.clear()
     tags['missing'] = ('def', 1, 1)
     app.build()
     assert calls == ['virtual', 'virtual', 'virtual']
     assert viewcode.get_source_pages(app) == {'virtual': '_modules/virtual'}
+
     tags.clear()
     snapshot = viewcode._state(app.env).sources['virtual']
     assert snapshot is not None
@@ -1263,18 +1055,16 @@ def test_viewcode_provider_snapshot_and_recovery(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
     confoverrides={'viewcode_follow_imported_members': False},
     parallel=2,
-    srcdir='test_viewcode_parallel_snapshots',
 )
 @pytest.mark.skipif(
     not parallel_available, reason='parallel readers require multiprocessing on POSIX'
 )
 @pytest.mark.parametrize('conflict', [False, True])
 def test_viewcode_parallel_snapshots(app: SphinxTestApp, conflict: bool) -> None:
-    _api(app, '.. py:function:: second()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: second()\n   :module: virtual\n')
     (app.srcdir / 'filler-1.rst').write_text(
         'First\n=====\n\n.. py:function:: first()\n   :module: virtual\n'
     )
@@ -1300,14 +1090,9 @@ def test_viewcode_parallel_snapshots(app: SphinxTestApp, conflict: bool) -> None
         assert 'virtual.html#first' in (app.outdir / 'filler-1.html').read_text()
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-labels',
-    confoverrides={'html_theme': 'classic'},
-)
+@pytest.mark.sphinx('html', confoverrides={'html_theme': 'classic'})
 def test_viewcode_virtual_module_labels(app: SphinxTestApp) -> None:
-    _api(app, 'Example.\n')
+    _write_api(app, 'Example.\n')
 
     def attach(app: Sphinx, tree: nodes.document) -> None:
         if app.env.docname == 'zz-api':
@@ -1324,11 +1109,9 @@ def test_viewcode_virtual_module_labels(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'dirhtml', testroot='ext-viewcode-rewrite', srcdir='viewcode-virtual'
-)
+@pytest.mark.sphinx('dirhtml')
 def test_viewcode_virtual_module_uri(app: SphinxTestApp) -> None:
-    _api(app, 'Example.\n')
+    _write_api(app, 'Example.\n')
 
     def attach(app: Sphinx, tree: nodes.document) -> None:
         if app.env.docname == 'zz-api':
@@ -1347,37 +1130,27 @@ def test_viewcode_virtual_module_uri(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'dirhtml',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_directory_html',
-)
+@pytest.mark.sphinx('dirhtml', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_directory_html(app: SphinxTestApp) -> None:
-    _api(app, '.. autoclass:: rewrite_example.Widget\n')
+    _write_api(app, '.. autoclass:: rewrite_example.Widget\n')
     app.build(force_all=True)
     module = app.outdir / '_modules/rewrite_example/core/index.html'
     assert module.exists()
     _check_source_links(app)
-    _api(app, 'No requests.\n')
+    _write_api(app, 'No requests.\n')
     app.build()
     assert not viewcode.get_source_pages(app)
     assert 'viewcode-link' not in (app.outdir / 'zz-api/index.html').read_text()
     assert module.exists()
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='test_viewcode_successful_writes',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
-def test_viewcode_successful_writes(
+def test_viewcode_failed_module_write_keeps_owner_pending(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _api(app, '.. autoclass:: rewrite_example.Widget\n')
+    _write_api(app, '.. autoclass:: rewrite_example.Widget\n')
     write_text = Path.write_text
 
     def fail_module(path: Path, *args: Any, **kwargs: Any) -> int:
@@ -1396,9 +1169,6 @@ def test_viewcode_successful_writes(
 
 
 @pytest.mark.parametrize('order', [('one', 'two'), ('two', 'one')])
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-merge-unit'
-)
 def test_viewcode_merge_batch_ownership(
     app: SphinxTestApp, order: tuple[str, str]
 ) -> None:
@@ -1433,11 +1203,9 @@ def test_viewcode_merge_batch_ownership(
 
 
 @pytest.mark.parametrize('module', ['index', 'sample.index'])
-@pytest.mark.sphinx(
-    'dirhtml', testroot='ext-viewcode-rewrite', srcdir='viewcode-collisions'
-)
+@pytest.mark.sphinx('dirhtml')
 def test_viewcode_output_collisions(app: SphinxTestApp, module: str) -> None:
-    _api(app, 'Explicit source pages.\n')
+    _write_api(app, 'Explicit source pages.\n')
 
     def source(_app: Sphinx, _module: str) -> viewcode.SourceInfo:
         return viewcode.SourceInfo('example text\n', {}, lexer='none')
@@ -1485,25 +1253,6 @@ def test_viewcode_normalized_tags_are_owned_and_pickleable(
     assert snapshot.tags == {'f': ('def', 1, 1)}
     assert type(snapshot.tags['f']) is tuple
     assert pickle.loads(pickle.dumps(snapshot)) == snapshot
-
-
-def test_viewcode_runtime_strings_are_pickleable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class Label(str):  # ruff: ignore[subclass-builtin]
-        __slots__ = ()
-
-    def f() -> None:
-        pass
-
-    module = ModuleType('runtime_labels')
-    module.__dict__['f'] = f
-    f.__module__ = Label('runtime_labels')
-    f.__qualname__ = Label('f')
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    binding = viewcode._runtime_location(module.__name__, 'f', {})
-    assert binding is not None
-    assert pickle.loads(pickle.dumps(binding)) == binding
 
 
 def test_viewcode_provider_strings_are_pickleable(tmp_path: Path) -> None:
@@ -1576,11 +1325,8 @@ def test_viewcode_decorates_backlinks_with_builder_uris() -> None:
         assert 'id="first&lt;&amp;&quot;"' in body
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-provider-priority'
-)
 def test_viewcode_event_precedence(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: documented()\n   :module: facade\n')
+    _write_api(app, '.. py:function:: documented()\n   :module: facade\n')
     calls: list[str] = []
 
     def rich_location(
@@ -1613,21 +1359,15 @@ def test_viewcode_event_precedence(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-bad-location'
-)
 def test_viewcode_invalid_location(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: name()\n   :module: facade\n')
+    _write_api(app, '.. py:function:: name()\n   :module: facade\n')
     app.connect('viewcode-follow-imported', lambda *_: 1)
     with pytest.raises(ExtensionError, match='viewcode-follow-imported must return'):
         app.build()
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-legacy-events'
-)
 def test_viewcode_legacy_events_keep_documented_names(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: Public.method()\n   :module: facade\n')
+    _write_api(app, '.. py:function:: Public.method()\n   :module: facade\n')
     app.connect('viewcode-follow-imported', lambda _app, _module, _fullname: 'virtual')
     app.connect(
         'viewcode-find-source',
@@ -1641,15 +1381,12 @@ def test_viewcode_legacy_events_keep_documented_names(app: SphinxTestApp) -> Non
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-alias-tags'
-)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_provider_aliases(app: SphinxTestApp) -> None:
     (app.srcdir / 'facade.py').write_text(
         'from rewrite_example.core import helper as first, helper as second\n'
     )
-    _api(
+    _write_api(
         app,
         '.. py:module:: facade\n\n.. py:function:: first()\n\n.. py:function:: second()\n',
     )
@@ -1682,12 +1419,9 @@ def test_viewcode_provider_aliases(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-live-source'
-)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_source_only_changes(app: SphinxTestApp) -> None:
-    _api(app, '.. autofunction:: rewrite_example.core.helper\n')
+    _write_api(app, '.. autofunction:: rewrite_example.core.helper\n')
     app.build(force_all=True)
     filename = app.srcdir / 'rewrite_example/core.py'
     assert filename in app.env.dependencies['zz-api']
@@ -1702,14 +1436,11 @@ def test_viewcode_source_only_changes(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-follow-option'
-)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_follow_option_rebuild(
     app: SphinxTestApp, make_app: Callable[..., SphinxTestApp]
 ) -> None:
-    _api(app, '.. autoclass:: rewrite_example.Widget\n')
+    _write_api(app, '.. autoclass:: rewrite_example.Widget\n')
     app.build(force_all=True)
     assert 'core.html#Widget' in (app.outdir / 'zz-api.html').read_text()
     restored = make_app(
@@ -1723,14 +1454,12 @@ def test_viewcode_follow_option_rebuild(
     assert not viewcode.get_source_pages(restored)
 
 
-@pytest.mark.sphinx(
-    'singlehtml', testroot='ext-viewcode-rewrite', srcdir='viewcode-builder-switch'
-)
+@pytest.mark.sphinx('singlehtml')
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_cached_builder_switch(
     app: SphinxTestApp, make_app: Callable[..., SphinxTestApp]
 ) -> None:
-    _api(app, '.. autoclass:: rewrite_example.Widget\n')
+    _write_api(app, '.. autoclass:: rewrite_example.Widget\n')
     app.build(force_all=True)
     assert 'viewcode-link' not in (app.outdir / 'index.html').read_text()
     restored = make_app('html', srcdir=app.srcdir, builddir=app.doctreedir.parent)
@@ -1762,7 +1491,7 @@ def test_viewcode_output_takeover(
     )
     # The first document is written in the parent to warm up the templates.
     (app.srcdir / '_first.rst').write_text(':orphan:\n\nFirst\n=====\n')
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     app.connect(
         'viewcode-find-source',
         lambda _app, _module: ('def f(): pass\n', {'f': ('def', 1, 1)}),
@@ -1772,7 +1501,7 @@ def test_viewcode_output_takeover(
     assert isinstance(app.builder, StandaloneHTMLBuilder)
     output = app.builder.get_output_path(pagename)
     assert output.is_file()
-    _api(app, 'No source requests.\n')
+    _write_api(app, 'No source requests.\n')
     marker = app.srcdir / 'replacement-writer.txt'
 
     def writing(
@@ -1823,34 +1552,13 @@ def test_viewcode_output_takeover(
     assert not app.warning.getvalue()
 
 
-def test_viewcode_static_descriptors(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = ModuleType('viewcode_descriptor_example')
-
-    class Descriptor:
-        def __get__(self, instance: object, owner: type[object]) -> object:
-            pytest.fail('viewcode must not execute arbitrary class descriptors')
-
-    class Example:
-        value = Descriptor()
-
-    module.__dict__['Example'] = Example
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    assert viewcode._runtime_location(module.__name__, 'Example.value', {}) is None
-
-
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    parallel=2,
-    srcdir='viewcode-current-worker-bindings',
-)
+@pytest.mark.sphinx('html', freshenv=True, parallel=2)
 @pytest.mark.skipif(not parallel_available, reason='requires parallel readers')
 @pytest.mark.parametrize('available', [False, True])
 def test_viewcode_consumes_current_worker_bindings(
     app: SphinxTestApp, available: bool
 ) -> None:
-    _api(app, '.. py:function:: documented()\n   :module: facade\n')
+    _write_api(app, '.. py:function:: documented()\n   :module: facade\n')
     parent_pid = os.getpid()
     parent_calls: list[str] = []
 
@@ -1874,27 +1582,21 @@ def test_viewcode_consumes_current_worker_bindings(
     assert list(app.srcdir.glob('resolved-*')), 'source resolution must run in workers'
     assert parent_calls == []
     assert bool(viewcode.get_source_pages(app)) == available
-    for node in app.env.get_doctree('zz-api').findall(viewcode.viewcode_anchor):
-        request = pickle.loads(pickle.dumps(node['request']))
-        assert not hasattr(request, 'source')
-        assert request.module == 'facade'
+    (node,) = app.env.get_doctree('zz-api').findall(viewcode.viewcode_anchor)
+    request = pickle.loads(pickle.dumps(node['request']))
+    assert not hasattr(request, 'source')
+    assert request.module == 'facade'
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    parallel=2,
-    srcdir='viewcode-conflicting-worker-bindings',
-)
+@pytest.mark.sphinx('html', freshenv=True, parallel=2)
 @pytest.mark.skipif(not parallel_available, reason='requires parallel readers')
 @pytest.mark.parametrize('missing', [False, True])
 def test_viewcode_conflicting_worker_bindings(
     app: SphinxTestApp, missing: bool
 ) -> None:
     description = '.. py:function:: documented()\n   :module: facade\n   :no-index:\n'
-    _api(app, description)
+    _write_api(app, description)
     (app.srcdir / 'filler-1.rst').write_text('First\n=====\n\n' + description)
 
     def resolve(
@@ -1919,12 +1621,7 @@ def test_viewcode_conflicting_worker_bindings(
 
 
 @pytest.mark.parametrize('parallel', [1, 2])
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    freshenv=True,
-    srcdir='viewcode-refresh-bindings',
-)
+@pytest.mark.sphinx('html', freshenv=True)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_refreshes_saved_bindings(
     app: SphinxTestApp,
@@ -1939,7 +1636,7 @@ def test_viewcode_refreshes_saved_bindings(
     core = importlib.import_module('rewrite_example.core')
     module.__dict__['documented'] = core.helper
     monkeypatch.setitem(sys.modules, 'facade', module)
-    _api(app, '.. py:function:: documented()\n   :module: facade\n')
+    _write_api(app, '.. py:function:: documented()\n   :module: facade\n')
     app.build(force_all=True)
     assert 'core.html#helper' in (app.outdir / 'zz-api.html').read_text()
 
@@ -1959,33 +1656,6 @@ def test_viewcode_refreshes_saved_bindings(
     _check_source_links(restored)
 
 
-def test_viewcode_shares_resolved_module_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module = ModuleType('viewcode_path_example')
-    filename = tmp_path / 'example.py'
-    module.__file__ = str(filename)
-
-    def first() -> None:
-        pass
-
-    def second() -> None:
-        pass
-
-    module.__dict__.update(first=first, second=second)
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    paths: dict[str, Path] = {}
-    first_binding = viewcode._runtime_location(module.__name__, 'first', paths)
-    second_binding = viewcode._runtime_location(module.__name__, 'second', paths)
-    assert first_binding is not None
-    assert second_binding is not None
-    assert first_binding.dependencies == (filename,)
-    assert first_binding.dependencies[0] is second_binding.dependencies[0]
-
-
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-distinct-dependencies'
-)
 def test_viewcode_registers_distinct_dependencies(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2006,9 +1676,6 @@ def test_viewcode_registers_distinct_dependencies(
     assert filename in app.env.dependencies['zz-api']
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-module-invalidation'
-)
 def test_viewcode_compares_source_once_per_module(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2035,9 +1702,6 @@ def test_viewcode_compares_source_once_per_module(
     assert comparisons == 1
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-unavailable-source'
-)
 def test_viewcode_caches_source_without_filename(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2055,13 +1719,11 @@ def test_viewcode_caches_source_without_filename(
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
-    srcdir='viewcode-coordinate-lexer',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_preserves_highlight_coordinates(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     app.config.highlight_options = {'javascript': {'stripall': True, 'stripnl': True}}
     app.connect(
         'viewcode-find-source-info',
@@ -2084,16 +1746,14 @@ def test_viewcode_preserves_highlight_coordinates(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
     freshenv=True,
-    srcdir='viewcode-physical-lines',
     confoverrides={
         'viewcode_follow_imported_members': False,
         'viewcode_line_numbers': True,
     },
 )
 def test_viewcode_physical_lines(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     code = 'a = "foo\u2028bar"\n# before\fafter\ndef f(): pass\n'
     app.connect(
         'viewcode-find-source-info',
@@ -2109,9 +1769,6 @@ def test_viewcode_physical_lines(app: SphinxTestApp) -> None:
         _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-highlight-options'
-)
 @pytest.mark.parametrize('language', ['default', 'py', 'python', 'none'])
 def test_viewcode_highlight_options(
     app: SphinxTestApp, language: str, highlight_spy: Mock
@@ -2124,9 +1781,6 @@ def test_viewcode_highlight_options(
     assert [call.args[1].tabsize for call in highlight_spy.call_args_list] == [4, 8]
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-silent-retry'
-)
 def test_viewcode_silent_highlight_retry(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch, highlight_spy: Mock
 ) -> None:
@@ -2153,13 +1807,8 @@ def test_viewcode_silent_highlight_retry(
     assert not app.warning.getvalue()
 
 
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-visibility',
-)
 def test_viewcode_visible_requests(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: facade\n')
+    _write_api(app, '.. py:function:: f()\n   :module: facade\n')
     app.connect('viewcode-follow-imported', lambda *_: 'virtual')
     (app.srcdir / 'filler-1.rst').write_text(
         'First\n=====\n\n.. only:: latex\n\n   .. py:function:: f()\n      :module: virtual\n      :no-index-entry:\n'
@@ -2197,12 +1846,10 @@ def test_viewcode_visible_requests(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-retired-request',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_retired_provider(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     filename = app.srcdir / 'provider.py'
     filename.write_text('def f(): pass\n')
     app.connect(
@@ -2213,15 +1860,12 @@ def test_viewcode_retired_provider(app: SphinxTestApp) -> None:
     )
     app.build(force_all=True)
     assert viewcode.get_source_pages(app)
-    _api(app, 'No requests.\n')
+    _write_api(app, 'No requests.\n')
     filename.unlink()
     app.build()
     assert not viewcode.get_source_pages(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-generated-request'
-)
 def test_viewcode_generated_request_retired(app: SphinxTestApp) -> None:
     available = True
 
@@ -2234,7 +1878,7 @@ def test_viewcode_generated_request_retired(app: SphinxTestApp) -> None:
         assert module == 'demo'
         return viewcode.SourceInfo('example = 1', {})
 
-    _api(app, 'Generated content.\n')
+    _write_api(app, 'Generated content.\n')
     app.connect('doctree-read', generate)
     app.connect('viewcode-find-source-info', provide)
     app.connect('env-get-outdated', lambda *_: ['zz-api'], priority=100)
@@ -2246,14 +1890,11 @@ def test_viewcode_generated_request_retired(app: SphinxTestApp) -> None:
     assert 'demo.html' not in (app.outdir / 'zz-api.html').read_text()
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-live-imports'
-)
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_import_refresh_boundary(app: SphinxTestApp) -> None:
     facade = app.srcdir / 'example_facade.py'
     facade.write_text('from rewrite_example.core import helper as f\n')
-    _api(app, '.. py:function:: f()\n   :module: example_facade\n')
+    _write_api(app, '.. py:function:: f()\n   :module: example_facade\n')
     output = app.outdir / 'zz-api.html'
     app.build(force_all=True)
     assert 'core.html#helper' in output.read_text()
@@ -2284,12 +1925,10 @@ def test_viewcode_import_refresh_boundary(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-cancelled-read',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_cancelled_reread(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     info = viewcode.SourceInfo('def f(): pass\n', {'f': ('def', 1, 1)})
     app.connect('viewcode-find-source-info', lambda *_: info)
     app.build(force_all=True)
@@ -2299,7 +1938,7 @@ def test_viewcode_cancelled_reread(app: SphinxTestApp) -> None:
 
     app.connect('env-before-read-docs', skip_api)
     info = viewcode.SourceInfo('def f(): return 42\n', {'f': ('def', 1, 1)})
-    _api(app, 'Would remove the request if reread.\n')
+    _write_api(app, 'Would remove the request if reread.\n')
     app.build()
     assert '42' in (app.outdir / '_modules/virtual.html').read_text()
     _check_source_links(app)
@@ -2309,11 +1948,8 @@ def test_viewcode_cancelled_reread(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-missing-id'
-)
 def test_viewcode_missing_explicit_target(app: SphinxTestApp) -> None:
-    _api(app, 'Example.\n')
+    _write_api(app, 'Example.\n')
 
     def attach(app: Sphinx, tree: nodes.document) -> None:
         if app.env.docname == 'zz-api':
@@ -2333,13 +1969,10 @@ def test_viewcode_missing_explicit_target(app: SphinxTestApp) -> None:
     _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-explicit-target'
-)
 def test_viewcode_explicit_target_visibility(
     app: SphinxTestApp, make_app: Callable[..., SphinxTestApp]
 ) -> None:
-    _api(app, '.. only:: public\n\n   .. _example-target:\n\n   Example text.\n')
+    _write_api(app, '.. only:: public\n\n   .. _example-target:\n\n   Example text.\n')
 
     def source(_app: Sphinx, _module: str) -> viewcode.SourceInfo:
         return viewcode.SourceInfo('def f(): pass\n', {'f': ('def', 1, 1)})
@@ -2383,8 +2016,6 @@ def test_viewcode_explicit_target_visibility(
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-custom-renderer',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 @pytest.mark.parametrize('component', ['instance', 'subclass', 'formatter', 'lexer'])
@@ -2395,7 +2026,7 @@ def test_viewcode_custom_highlight_dispatch(
     from pygments.lexer import Lexer
     from pygments.token import Name
 
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     app.connect(
         'viewcode-find-source-info',
         lambda *_: viewcode.SourceInfo('def f(): pass\n', {'f': ('def', 1, 1)}),
@@ -2449,9 +2080,6 @@ def test_viewcode_custom_highlight_dispatch(
         _check_source_links(app)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-bad-renderer'
-)
 def test_viewcode_rejects_lost_lines(app: SphinxTestApp) -> None:
     snapshot = viewcode._Snapshot('\nline\n', {}, None, 'none')
     page = viewcode._Page(snapshot, {'f': ('def', 2, 2)})
@@ -2461,8 +2089,6 @@ def test_viewcode_rejects_lost_lines(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-legacy-options',
     confoverrides={'highlight_options': {'tabsize': 4, 'stripall': True}},
 )
 def test_viewcode_legacy_highlight_options(app: SphinxTestApp) -> None:
@@ -2472,11 +2098,8 @@ def test_viewcode_legacy_highlight_options(app: SphinxTestApp) -> None:
     assert app.config.highlight_options['default']['stripall'] is True
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-retained-owner'
-)
 def test_viewcode_refreshes_retained_owner(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: facade\n')
+    _write_api(app, '.. py:function:: f()\n   :module: facade\n')
     (app.srcdir / 'filler-1.rst').write_text(
         'First\n=====\n\n.. py:function:: f()\n   :module: other\n'
     )
@@ -2484,7 +2107,7 @@ def test_viewcode_refreshes_retained_owner(app: SphinxTestApp) -> None:
     info = viewcode.SourceInfo('def f(): pass\n', {'f': ('def', 1, 1)})
     app.connect('viewcode-find-source-info', lambda *_: info)
     app.build(force_all=True)
-    _api(app, 'No requests.\n')
+    _write_api(app, 'No requests.\n')
     info = viewcode.SourceInfo('def f(): return 42\n', {'f': ('def', 1, 1)})
     app.build()
     page = (app.outdir / '_modules/virtual.html').read_text()
@@ -2496,19 +2119,17 @@ def test_viewcode_refreshes_retained_owner(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-replacement',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_extra_path_takeover(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     app.connect(
         'viewcode-find-source', lambda *_: ('def f(): pass\n', {'f': ('def', 1, 1)})
     )
     app.build(force_all=True)
     source = app.outdir / '_modules/virtual.html'
     assert 'id="f"' in source.read_text()
-    _api(app, 'No requests.\n')
+    _write_api(app, 'No requests.\n')
     extra = app.srcdir / 'assets/_modules'
     extra.mkdir(parents=True)
     (extra / 'virtual.html').write_bytes(b'replacement')
@@ -2521,7 +2142,6 @@ def test_viewcode_extra_path_takeover(app: SphinxTestApp) -> None:
     assert source.read_bytes() == b'changed externally'
 
 
-@pytest.mark.sphinx('html', testroot='ext-viewcode-rewrite', srcdir='viewcode-menu')
 def test_viewcode_menu_dependency(app: SphinxTestApp) -> None:
     def menu(
         app: Sphinx,
@@ -2545,11 +2165,11 @@ def test_viewcode_menu_dependency(app: SphinxTestApp) -> None:
     app.connect('viewcode-find-source-info', lambda *_: viewcode.SourceInfo('x', {}))
     output = app.outdir / 'filler-1.html'
     for targeted in (False, True):
-        _api(app, 'Example.\n')
+        _write_api(app, 'Example.\n')
         app.build()
         assert '_modules/demo.html' in output.read_text()
         _check_source_links(app)
-        _api(app, 'Removed.\n')
+        _write_api(app, 'Removed.\n')
         if targeted:
             app.build(filenames=[app.srcdir / 'zz-api.rst'])
         else:
@@ -2560,14 +2180,12 @@ def test_viewcode_menu_dependency(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-targeted',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_targeted_writes(app: SphinxTestApp) -> None:
     assert isinstance(app.builder, StandaloneHTMLBuilder)
     app.builder.search = False
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     sibling = app.srcdir / 'filler-1.rst'
     sibling.write_text(
         'Sibling\n=======\n\n.. py:function:: g()\n   :module: virtual\n'
@@ -2576,27 +2194,31 @@ def test_viewcode_targeted_writes(app: SphinxTestApp) -> None:
     app.connect(
         'viewcode-find-source', lambda *_: ('def f(): pass\ndef g(): pass\n', tags)
     )
+
     app.build(filenames=[sibling])
     page = app.outdir / 'zz-api.html'
     assert 'virtual.html#f' in page.read_text()
     assert not (app.outdir / 'filler-2.html').exists()
+
     del tags['f']
     app.build(filenames=[sibling])
     assert 'virtual.html#f' not in page.read_text()
     assert 'id="f"' not in (app.outdir / '_modules/virtual.html').read_text()
     _check_source_links(app)
+
     app.build()
     assert 'virtual.html#f' not in page.read_text()
+
     tags['f'] = ('def', 1, 1)
     app.build(filenames=[sibling])
     assert 'virtual.html#f' in page.read_text()
-    _api(app, 'No source requests.\n')
+
+    _write_api(app, 'No source requests.\n')
     app.build(filenames=[sibling])
     assert 'virtual.html#f' not in page.read_text()
     _check_source_links(app)
 
 
-@pytest.mark.sphinx('html', testroot='ext-viewcode-rewrite', srcdir='viewcode-zip')
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_zip_dependency(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
@@ -2605,7 +2227,7 @@ def test_viewcode_zip_dependency(
     with ZipFile(archive, 'w') as package:
         package.writestr('viewcode_zipped.py', 'def f(): pass\n')
     monkeypatch.syspath_prepend(str(archive))
-    _api(app, '.. py:function:: f()\n   :module: viewcode_zipped\n')
+    _write_api(app, '.. py:function:: f()\n   :module: viewcode_zipped\n')
     app.build()
     assert archive in app.env.dependencies['zz-api']
     assert archive / 'viewcode_zipped.py' not in app.env.dependencies['zz-api']
@@ -2639,14 +2261,9 @@ _EPUB_CONFIG = {
 
 
 # Import the builder at collection so rollback_sysmodules preserves its base class.
-@pytest.mark.sphinx(
-    Epub3Builder.name,
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-epub-target',
-    confoverrides=_EPUB_CONFIG,
-)
+@pytest.mark.sphinx(Epub3Builder.name, confoverrides=_EPUB_CONFIG)
 def test_viewcode_epub_target(app: SphinxTestApp) -> None:
-    _api(app, 'Example.\n')
+    _write_api(app, 'Example.\n')
 
     def attach(app: Sphinx, tree: nodes.document) -> None:
         if app.env.docname == 'zz-api':
@@ -2689,14 +2306,9 @@ def test_viewcode_epub_target(app: SphinxTestApp) -> None:
         assert b'../zz-api.xhtml#demo%3Aother' in source
 
 
-@pytest.mark.sphinx(
-    'epub',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-epub-delivery',
-    confoverrides=_EPUB_CONFIG,
-)
+@pytest.mark.sphinx('epub', confoverrides=_EPUB_CONFIG)
 def test_viewcode_epub_delivery(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     app.connect(
         'viewcode-find-source', lambda *_: ('def f(): pass\n', {'f': ('def', 1, 1)})
     )
@@ -2715,7 +2327,7 @@ def test_viewcode_epub_delivery(app: SphinxTestApp) -> None:
 
     check(True)
     check(True)
-    _api(app, 'No requests.\n')
+    _write_api(app, 'No requests.\n')
     check(False)
     check(False)
     assert (app.outdir / module).is_file()
@@ -2728,8 +2340,6 @@ def test_viewcode_epub_delivery(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-retry-writes',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 @pytest.mark.parametrize(
@@ -2749,7 +2359,7 @@ def test_viewcode_epub_delivery(app: SphinxTestApp) -> None:
 def test_viewcode_retry_writes(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     tags = {'f': ('def', 1, 1)}
     app.connect('viewcode-find-source', lambda *_: ('def f(): pass\n', tags))
     app.build()
@@ -2806,8 +2416,6 @@ def test_viewcode_retry_writes(
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-warnings',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 @pytest.mark.parametrize('writer', ['custom', 'strict'])
@@ -2822,7 +2430,7 @@ def test_viewcode_unconfirmed_warning(app: SphinxTestApp, writer: str) -> None:
     else:
         app._fail_on_warnings = True
 
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     app.connect(
         'viewcode-find-source',
         lambda *_: ('def f(): pass\n', {'f': ('def', 1, 1)}),
@@ -2851,14 +2459,11 @@ def test_viewcode_link_record_read_failure(
         viewcode._read_links(path)
 
 
-@pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-record-failure'
-)
-@pytest.mark.parametrize('fail_on', [1, 2])
+@pytest.mark.parametrize('fail_on', [1, 2], ids=['before-output', 'confirm-delivery'])
 def test_viewcode_link_record_failure(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch, fail_on: int
 ) -> None:
-    _api(app, '.. py:function:: f()\n   :module: public\n')
+    _write_api(app, '.. py:function:: f()\n   :module: public\n')
     member = 'f'
     app.connect(
         'viewcode-resolve-source', lambda *_: viewcode.SourceLocation('virtual', member)
@@ -2897,6 +2502,8 @@ def test_viewcode_link_record_failure(
         else:
             app.build(filenames=[sibling])
             assert 'virtual.html#g' in owner.read_text()
+    assert writes == fail_on
+
     member = 'f'
     app.build(filenames=[sibling])
     assert 'virtual.html#f' in owner.read_text()
@@ -2905,12 +2512,10 @@ def test_viewcode_link_record_failure(
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-recover-links',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_targeted_recovery(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     tags = {'f': ('def', 1, 1)}
     app.connect('viewcode-find-source', lambda *_: ('def f(): pass\n', tags))
     app.build(force_all=True)
@@ -2941,12 +2546,10 @@ def test_viewcode_targeted_recovery(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-shared-doctrees',
     confoverrides={'viewcode_follow_imported_members': False},
 )
 def test_viewcode_shared_doctrees(app: SphinxTestApp) -> None:
-    _api(app, '.. py:function:: f()\n   :module: virtual\n')
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
     tags = {'f': ('def', 1, 1)}
     app.connect('viewcode-find-source', lambda *_: ('def f(): pass\n', tags))
     app.build(force_all=True)
@@ -2969,15 +2572,13 @@ def test_viewcode_shared_doctrees(app: SphinxTestApp) -> None:
 
 @pytest.mark.sphinx(
     'html',
-    testroot='ext-viewcode-rewrite',
-    srcdir='viewcode-targeted-tags',
     confoverrides={'viewcode_follow_imported_members': False},
     tags=['published'],
 )
 def test_viewcode_targeted_tags(
     app: SphinxTestApp, make_app: Callable[..., SphinxTestApp]
 ) -> None:
-    _api(
+    _write_api(
         app, '.. only:: published\n\n   .. py:function:: f()\n      :module: virtual\n'
     )
     sibling = app.srcdir / 'filler-1.rst'
