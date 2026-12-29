@@ -31,6 +31,7 @@ pytestmark = pytest.mark.sphinx(testroot='ext-viewcode-rewrite')
 
 def test_source_info_annotations() -> None:
     assert viewcode.SourceTag.__module__ == 'sphinx.ext.viewcode'
+    assert viewcode.SourceTag.__module__ == 'sphinx.ext.viewcode'
     annotations = get_type_hints(viewcode.SourceInfo)
     assert annotations['tags'] == Mapping[str, viewcode.SourceTag]
     assert annotations['filename'] == str | os.PathLike[str] | None
