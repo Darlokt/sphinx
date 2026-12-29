@@ -388,6 +388,12 @@ These events are emitted by specific builders.
 
    .. versionadded:: 1.0
 
+   .. versionchanged:: 9.3
+
+      Set ``html_exclusive_page`` to ``True`` in a page's context to report
+      an error if another collected page has the same output path or the page
+      would overwrite a file supplied through :confval:`html_extra_path`.
+
 .. event:: html-page-context (app, pagename, templatename, context, doctree)
 
    :param app: :class:`.Sphinx`

@@ -16,6 +16,8 @@ Features added
 * Events: Avoid formatting event arguments when debug logging is inactive.
 * Builders: Read a single outdated document in the main process even with
   multiple jobs, avoiding a redundant transfer of the build environment.
+* HTML: Reduce memory used to track files copied from ``html_extra_path``.
+* HTML: Allow collectors to reserve their output paths.
 
 Bugs fixed
 ----------
@@ -34,6 +36,9 @@ Bugs fixed
 * #14675: viewcode: Do not generate module pages or index entries when no
   documented objects link to them.
   Patch by Kilian Paul
+
+* HTML: Detect collisions between exclusive extension pages and copied
+  extra files even when exclusion patterns match the source directory.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

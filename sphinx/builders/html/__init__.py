@@ -36,7 +36,7 @@ from sphinx.domains import Index, IndexEntry
 from sphinx.environment.adapters.asset import ImageAdapter
 from sphinx.environment.adapters.indexentries import IndexEntries
 from sphinx.environment.adapters.toctree import document_toc, global_toctree_for_doc
-from sphinx.errors import ConfigError, ThemeError
+from sphinx.errors import ConfigError, ExtensionError, ThemeError
 from sphinx.highlighting import PygmentsBridge
 from sphinx.locale import _, __
 from sphinx.search import js_index
@@ -47,7 +47,7 @@ from sphinx.util._timestamps import _format_rfc3339_microseconds
 from sphinx.util._uri import is_url
 from sphinx.util.display import progress_message, status_iterator
 from sphinx.util.docutils import _get_settings, new_document
-from sphinx.util.fileutil import copy_asset
+from sphinx.util.fileutil import _asset_files, copy_asset
 from sphinx.util.i18n import format_date
 from sphinx.util.inventory import InventoryFile
 from sphinx.util.matching import DOTFILES, Matcher, patmatch
@@ -144,6 +144,7 @@ class StandaloneHTMLBuilder(Builder):
         self._sources_dir = Path(self.outdir / '_sources')
         self._downloads_dir = Path(self.outdir / '_downloads')
         self._images_dir = Path(self.outdir / '_images')
+        self._extra_files: set[str] = set()
 
         # CSS files
         self._css_files: list[_CascadingStyleSheet] = []
@@ -692,9 +693,28 @@ class StandaloneHTMLBuilder(Builder):
         self.write_domain_indices()
 
     def gen_pages_from_extensions(self) -> None:
-        # pages from extensions
+        # Distinct page names can map to the same file, e.g. in dirhtml.
+        destinations: dict[Path, tuple[str, bool]] = {}
         for pagelist in self.events.emit('html-collect-pages'):
             for pagename, context, template in pagelist:
+                path = self.get_output_path(pagename).resolve()
+                exclusive = context.get('html_exclusive_page') is True
+                if path in destinations:
+                    previous_name, previous_exclusive = destinations[path]
+                    if exclusive or previous_exclusive:
+                        msg = __('Extension pages %r and %r both write to %s') % (
+                            previous_name,
+                            pagename,
+                            path,
+                        )
+                        raise ExtensionError(msg)
+                if exclusive and self._is_extra_file(path):
+                    msg = __(
+                        'Extension page %r would overwrite an extra file at %s'
+                    ) % (pagename, path)
+                    raise ExtensionError(msg)
+
+                destinations[path] = pagename, exclusive
                 self.handle_page(pagename, context, template)
 
     @progress_message(__('writing additional pages'))
@@ -932,18 +952,24 @@ class StandaloneHTMLBuilder(Builder):
         except OSError as err:
             logger.warning(__('cannot copy static file %r'), err)
 
+    def _is_extra_file(self, path: Path) -> bool:
+        """Check whether html_extra_path supplies this resolved output path."""
+        return os.path.normcase(path) in self._extra_files
+
     def copy_extra_files(self) -> None:
         """Copy html_extra_path files."""
+        self._extra_files.clear()
         try:
             with progress_message(__('copying extra files'), nonl=False):
                 excluded = Matcher(self.config.exclude_patterns)
                 for extra_path in self.config.html_extra_path:
-                    copy_asset(
-                        self.confdir / extra_path,
-                        self.outdir,
-                        excluded=excluded,
-                        force=True,
-                    )
+                    source = self.confdir / extra_path
+                    for src, dest in _asset_files(source, self.outdir, excluded):
+                        if src.exists():
+                            copyfile(src, dest, force=True)
+                            self._extra_files.add(
+                                os.path.normcase(os.path.realpath(dest))
+                            )
         except OSError as err:
             logger.warning(__('cannot copy extra file %r'), err)
 
