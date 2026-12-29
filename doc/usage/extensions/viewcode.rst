@@ -210,6 +210,10 @@ Extension interfaces
    A tuple ``(kind, first_line, last_line)``. The kind is ``'class'``, ``'def'``,
    or ``'other'``. Lines are one-based and inclusive. Tag names are source
    identities and may include aliases supplied by the extension.
+   When following a runtime object, viewcode uses the provider's tag for
+   the documented name if present, then the implementation name. An explicit
+   :class:`SourceLocation` or :func:`make_source_link` selects the named tag
+   directly.
 
 .. autoclass:: sphinx.ext.viewcode.SourceInfo
    :members: code, tags, filename, lexer

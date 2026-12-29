@@ -441,7 +441,11 @@ def test_viewcode_named_runtime_objects(
     module.__dict__['documented'] = value
     monkeypatch.setitem(sys.modules, module.__name__, module)
     assert viewcode._runtime_location(module.__name__, 'documented', {}) == (
-        viewcode._Resolved(module.__name__, fullname or 'documented')
+        viewcode._Resolved(
+            module.__name__,
+            fullname or 'documented',
+            provider_alias='documented' if fullname else None,
+        )
     )
 
 
@@ -1146,10 +1150,13 @@ def test_viewcode_definition_kind() -> None:
     # identifies the earlier definition, even without a source line.
     static = viewcode._Resolved('example', 'Example')
     runtime = viewcode._Resolved('example', 'Example', kind='class')
-    assert viewcode._find_tag(static, snapshot) == ('def', 2, 2)
-    assert viewcode._find_tag(runtime, snapshot) == ('class', 1, 1)
+    assert viewcode._select_definition(static, snapshot) == ('Example', ('def', 2, 2))
+    assert viewcode._select_definition(runtime, snapshot) == (
+        'Example',
+        ('class', 1, 1),
+    )
     provider = replace(snapshot, definitions=None)
-    assert viewcode._find_tag(runtime, provider) == ('def', 2, 2)
+    assert viewcode._select_definition(runtime, provider) == ('Example', ('def', 2, 2))
 
 
 @pytest.mark.sphinx(
@@ -1601,7 +1608,8 @@ def test_viewcode_event_precedence(app: SphinxTestApp) -> None:
     def source(_app: Sphinx, _module: str) -> viewcode.SourceInfo:
         calls.append('source')
         return viewcode.SourceInfo(
-            'def implemented(): pass\n', {'implemented': ('def', 1, 1)}
+            'def implemented(): pass\n',
+            {'documented': ('def', 1, 1), 'implemented': ('def', 1, 1)},
         )
 
     def old_source(_app: Sphinx, _module: str) -> None:
@@ -1633,6 +1641,47 @@ def test_viewcode_legacy_events_keep_documented_names(app: SphinxTestApp) -> Non
     )
     app.build(force_all=True)
     assert 'virtual.html#Public.method' in (app.outdir / 'zz-api.html').read_text()
+    _check_source_links(app)
+
+
+@pytest.mark.sphinx(
+    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-alias-tags'
+)
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_provider_aliases(app: SphinxTestApp) -> None:
+    (app.srcdir / 'facade.py').write_text(
+        'from rewrite_example.core import helper as first, helper as second\n'
+    )
+    _api(
+        app,
+        '.. py:module:: facade\n\n.. py:function:: first()\n\n.. py:function:: second()\n',
+    )
+    tags: dict[str, viewcode.SourceTag] = {'first': ('def', 1, 1)}
+
+    def source(_app: Sphinx, module: str) -> tuple[str, dict[str, viewcode.SourceTag]]:
+        assert module == 'rewrite_example.core'
+        return 'first = helper\ndef helper(): pass\n', tags
+
+    app.connect('viewcode-find-source', source)
+    app.build()
+    api = app.outdir / 'zz-api.html'
+    page = app.outdir / '_modules/rewrite_example/core.html'
+    assert 'core.html#first"' in api.read_text()
+    assert 'zz-api.html#facade.first"' in page.read_text()
+    _check_source_links(app)
+
+    tags['helper'] = ('def', 2, 2)
+    app.build()
+    assert 'core.html#first"' in api.read_text()
+    assert 'core.html#helper"' in api.read_text()
+    assert 'zz-api.html#facade.second"' in page.read_text()
+    _check_source_links(app)
+
+    del tags['first']
+    app.build()
+    assert api.read_text().count('core.html#helper"') == 2
+    assert 'zz-api.html#facade.first"' in page.read_text()
+    assert not app.warning.getvalue()
     _check_source_links(app)
 
 

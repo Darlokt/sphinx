@@ -93,6 +93,7 @@ class _Resolved(NamedTuple):
     accessor: _Accessor | None = None
     dependencies: tuple[Path, ...] = ()
     kind: Literal['class', 'def'] | None = None
+    provider_alias: str | None = None
 
 
 class _Request(NamedTuple):
@@ -408,7 +409,13 @@ def _runtime_location(
             if (code := getattr(value, '__code__', None)) is not None:
                 first_line = code.co_firstlineno
         return _Resolved(
-            module, fullname, first_line, accessor, tuple(sorted(dependencies)), kind
+            module,
+            fullname,
+            first_line,
+            accessor,
+            tuple(sorted(dependencies)),
+            kind,
+            provider_alias=attribute if attribute != fullname else None,
         )
     except AttributeError:
         logger.debug("Didn't find %s in %s", attribute, modname)
@@ -648,17 +655,26 @@ def env_merge_info(
         state.fresh.add(module)
 
 
-def _find_tag(source: _Resolved, snapshot: _Snapshot) -> SourceTag | None:
-    if source.fullname is None:
+def _select_definition(
+    source: _Resolved, snapshot: _Snapshot
+) -> tuple[str, SourceTag] | None:
+    name = source.fullname
+    if name is None:
         return None
     if snapshot.definitions is not None:
-        return snapshot.definitions.find(
-            source.fullname,
+        tag = snapshot.definitions.find(
+            name,
             first_line=source.first_line,
             accessor=source.accessor,
             kind=source.kind,
         )
-    return snapshot.tags.get(source.fullname)
+    else:
+        # Providers can key a definition by its documented alias even when
+        # Python identifies the implementation under a different name.
+        if source.provider_alias is not None and source.provider_alias in snapshot.tags:
+            name = source.provider_alias
+        tag = snapshot.tags.get(name)
+    return (name, tag) if tag is not None else None
 
 
 def _source_line_count(code: str) -> int:
@@ -749,9 +765,9 @@ def env_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
             if source.fullname is None:
                 pages.setdefault(source.module, _Page(snapshot))
                 links[docname, request] = _module_page(source.module), ''
-            elif (tag := _find_tag(source, snapshot)) is not None:
+            elif (definition := _select_definition(source, snapshot)) is not None:
                 occurrences.setdefault(source.module, {}).setdefault(
-                    (source.fullname, tag), []
+                    definition, []
                 ).append((docname, request))
     for module, definitions in sorted(occurrences.items()):
         snapshot = state.sources[module]
@@ -1206,6 +1222,6 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.add_post_transform(ViewcodeAnchorTransform)
     return {
         'version': sphinx.__display_version__,
-        'env_version': 7,
+        'env_version': 8,
         'parallel_read_safe': True,
     }
