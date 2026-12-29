@@ -25,7 +25,10 @@ Features added
 * HTML: Allow ``html-collect-pages`` handlers to request output collision
   checks and limit EPUB inclusion to pages generated in the current build.
 * viewcode: Add ``viewcode-resolve-source`` and ``viewcode-find-source-info``
-  events to supply implementation identities and source snapshots.
+  events, ``make_source_link()`` for explicit object and module links, and
+  ``get_source_pages()`` for querying the pages planned for this build.
+  Improve resolution of aliases, inherited members, properties, cached
+  properties and wrapped callables.
 
 Bugs fixed
 ----------

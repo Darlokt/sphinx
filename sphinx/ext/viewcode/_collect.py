@@ -26,6 +26,7 @@ from sphinx.ext.viewcode._source import _acquire, _resolve
 from sphinx.locale import _, __
 from sphinx.transforms import SphinxTransform
 from sphinx.transforms.post_transforms import SphinxPostTransform
+from sphinx.util import logging
 from sphinx.util.nodes import make_refnode, traverse_parent
 
 if TYPE_CHECKING:
@@ -42,6 +43,8 @@ if TYPE_CHECKING:
         _SourceKey,
         _State,
     )
+
+logger = logging.getLogger(__name__)
 
 
 def _conditions(node: Element) -> tuple[str, ...]:
@@ -89,6 +92,16 @@ class _CollectSourceLinks(SphinxTransform):
             target = (
                 self.document.ids.get(request.target_id) if request.target_id else None
             )
+            if request.explicit and request.target_id is not None and target is None:
+                logger.warning(
+                    __('Unknown viewcode documentation target %r, omitting backlink'),
+                    request.target_id,
+                    location=docname,
+                    type='viewcode',
+                    subtype='target',
+                )
+                request = request._replace(target_id=None)
+
             request = request._replace(
                 conditions=_conditions(node),
                 target_conditions=_conditions(target) if target is not None else (),

@@ -19,12 +19,11 @@ from docutils.nodes import Element
 
 import sphinx
 from sphinx.errors import ExtensionError
-from sphinx.ext.viewcode._shared import _module_page, _run
+from sphinx.ext.viewcode._shared import _module_page, _plain_string, _Request, _run
 from sphinx.locale import __
 
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
-    from sphinx.ext.viewcode._shared import _Request
     from sphinx.util.typing import ExtensionMetadata
 
 
@@ -33,6 +32,7 @@ __all__ = (
     'SourceLocation',
     'SourceTag',
     'get_source_pages',
+    'make_source_link',
     'setup',
     'viewcode_anchor',
 )
@@ -73,6 +73,48 @@ class SourceLocation:
 
 class viewcode_anchor(Element):
     """A pending source link, converted or removed during post-transforms."""
+
+
+def make_source_link(
+    app: Sphinx,
+    modname: str,
+    fullname: str | None = None,
+    *,
+    target_id: str | None = None,
+) -> Element:
+    """Request a source link while reading the current document.
+
+    Attach the node before :event:`doctree-read` finishes. Discarding it
+    leaves no request. Supply source through either source event to avoid
+    importing the module.
+
+    :param app: Application reading the document.
+    :param modname: Dotted module name before URL encoding.
+    :param fullname: Name in the module's source tags. Omit it to request
+        the whole module, including a module without object tags.
+    :param target_id: Existing target in this document for the object's
+        backlink. Omit it for a link without a backlink.
+    :returns: A pending node to insert into the current doctree.
+    :raises sphinx.errors.ExtensionError: If there is no active document,
+        the publication plan is final, the module name is invalid,
+        the object name is empty or a whole-module link specifies a target.
+    """
+    _module_page(modname)
+    if fullname is not None and not fullname:
+        raise ExtensionError(__('A viewcode object name must not be empty'))
+    if fullname is None and target_id is not None:
+        raise ExtensionError(
+            __('A whole-module viewcode request cannot have an object target')
+        )
+    return _pending_link(
+        app,
+        _Request(
+            _plain_string(modname),
+            _plain_string(fullname) if fullname is not None else None,
+            _plain_string(target_id) if target_id is not None else None,
+            explicit=True,
+        ),
+    )
 
 
 def _pending_link(app: Sphinx, request: _Request) -> viewcode_anchor:

@@ -14,7 +14,8 @@ Viewcode finds the source definitions of documented Python objects, such as
 :rst:dir:`py:class` and :rst:dir:`py:function` descriptions. For each definition
 it finds, viewcode adds a ``[source]`` link to the description and generates a
 highlighted source page for its module. A ``[docs]`` backlink leads to an existing
-documentation target when one is available.
+documentation target when one is available. Extensions can also request a
+whole-module source page without documenting an individual object.
 
 .. warning::
 
@@ -51,7 +52,8 @@ Configuration
    event resolves the object.
 
    If this is ``False``, viewcode uses the module and name from the description
-   directly.
+   directly. Explicit requests made with :func:`make_source_link` always use
+   the supplied source identity without following imported members.
 
    .. versionadded:: 1.3
 
@@ -86,8 +88,8 @@ Source requests and build behavior
 
 .. versionchanged:: 9.3
 
-   Source pages are generated for successful object links.
-   Merely analyzing a module does not publish a page.
+   Source pages are generated for successful object links and explicit
+   whole-module requests. Merely analyzing a module does not publish a page.
    Unavailable modules do not appear in the source overview or breadcrumbs.
 
 Viewcode keeps each document's references independently. If the same definition
@@ -160,13 +162,29 @@ Extension interfaces
    or ``'other'``. Lines are one-based and inclusive. Tag names are source
    identities and may include aliases supplied by the extension.
    When following a runtime object, viewcode uses the provider's tag for
-   the documented name if present, then the implementation name.
+   the documented name if present, then the implementation name. An explicit
+   :class:`SourceLocation` or :func:`make_source_link` selects the named tag
+   directly.
 
 .. autoclass:: sphinx.ext.viewcode.SourceInfo
    :members: code, tags, filename, lexer
 
 .. autoclass:: sphinx.ext.viewcode.SourceLocation
    :members: module, fullname
+
+.. autofunction:: sphinx.ext.viewcode.make_source_link
+
+   Call this function from a directive or a :event:`doctree-read` handler.
+   Supply a dotted module name with nonempty components and no slashes,
+   backslashes or null characters. Pass the original name, including any
+   Unicode characters, without URL encoding.
+   The module name ``index`` is reserved for the overview. With ``dirhtml``,
+   ``sample`` and ``sample.index`` also share an output path and cannot both
+   be published.
+
+   If the supplied ``target_id`` is missing from the document when collection runs,
+   viewcode warns (``viewcode.target``) and omits the backlink. The source link
+   can still be generated. Whole-module requests do not take an object target.
 
 .. autofunction:: sphinx.ext.viewcode.get_source_pages
 
@@ -178,7 +196,8 @@ Source providers
 .. versionchanged:: 9.3
    Prepare provider data by :event:`builder-inited`. On incremental builds,
    all four events below can run before a document is active. Use the supplied
-   module and member names.
+   module and member names. For document-specific links, call
+   :func:`make_source_link` while reading the document.
 
 For each event, all handlers run and the first non-``None`` result in priority
 order wins. Return ``None`` to defer. Each reader reuses successful and
@@ -190,7 +209,7 @@ Resolving an object
 
 When :confval:`viewcode_follow_imported_members` is enabled, viewcode tries
 these events in order, then inspects the live Python object if neither event
-resolves it.
+resolves it. An explicit :func:`make_source_link` request skips both events.
 
 .. event:: viewcode-resolve-source (app, modname, fullname)
 
@@ -253,3 +272,39 @@ Coordinates count physical lines starting at one. LF, CRLF and CR each mark
 one line ending. A final line ending does not add another line. Empty source
 counts as one empty line. Form feeds and Unicode line separators within a
 line are preserved.
+
+Requesting a whole module
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+This extension links to a non-importable example file from the
+``examples`` document.
+
+.. code-block:: python
+
+   from docutils import nodes
+   from sphinx.ext.viewcode import SourceInfo, make_source_link
+
+   def find_example_source(app, modname):
+       if modname == 'examples.demo':
+           filename = app.srcdir / 'examples' / 'demo.py'
+           return SourceInfo(
+               filename.read_text(encoding='utf8'), {}, filename, 'python'
+           )
+       return None
+
+   def add_example_link(app, doctree):
+       if app.env.docname == 'examples':
+           paragraph = nodes.paragraph()
+           paragraph += make_source_link(app, 'examples.demo')
+           doctree += paragraph
+
+   def setup(app):
+       app.setup_extension('sphinx.ext.viewcode')
+       app.connect('viewcode-find-source-info', find_example_source)
+       app.connect('doctree-read', add_example_link)
+       return {'parallel_read_safe': True}
+
+To use non-importable source with Python object descriptions, also supply a
+:class:`SourceLocation` through :event:`viewcode-resolve-source`, or disable
+imported-member following when documented and source identities already match.
+Non-Python providers can select a registered lexer using ``SourceInfo.lexer``.
