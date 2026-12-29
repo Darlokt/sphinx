@@ -16,6 +16,8 @@ Features added
 Bugs fixed
 ----------
 
+* pycode, viewcode: Preserve source line numbers and links after strings
+  and comments containing Unicode line separators or form feeds.
 * pycode: Avoid treating continued matrix multiplication as a decorator for
   the following definition.
 * dirhtml: Quote special characters in page URLs, including directory indexes.

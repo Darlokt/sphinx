@@ -239,3 +239,11 @@ def test_ModuleAnalyzer_find_attr_docs_for_posonlyargs_method() -> None:
     assert set(docs) == {('Foo', 'attr')}
     assert docs['Foo', 'attr'] == ['attribute comment', '']
     assert analyzer.tagorder == {'Foo': 0, 'Foo.__init__': 1, 'Foo.attr': 2}
+
+
+def test_definition_physical_lines() -> None:
+    code = 'a = "foo\u2028bar"\n# before\fafter\ndef f(): pass\n'
+    code += 'x = 42  #: Documented.\n'
+    analyzer = ModuleAnalyzer.for_string(code, 'example')
+    assert analyzer.find_tags()['f'] == ('def', 3, 3)
+    assert analyzer.find_attr_docs()['', 'x'] == ['Documented.', '']

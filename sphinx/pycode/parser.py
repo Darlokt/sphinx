@@ -10,6 +10,7 @@ import itertools
 import operator
 import re
 import tokenize
+from io import StringIO
 from token import DEDENT, INDENT, NAME, NEWLINE, NUMBER, OP, STRING
 from tokenize import COMMENT, NL
 from typing import TYPE_CHECKING
@@ -30,6 +31,12 @@ emptyline_re = re.compile('^\\s*(#.*)?$')
 
 def filter_whitespace(code: str) -> str:
     return code.replace('\f', ' ')  # replace FF (form feed) with whitespace
+
+
+def _physical_lines(code: str) -> list[str]:
+    # Python counts CR, LF and CRLF as line endings. str.splitlines() also
+    # splits on Unicode separators inside comments and string literals.
+    return StringIO(code, newline=None).readlines()
 
 
 def get_assign_targets(node: AssignmentLike) -> list[ast.expr]:
@@ -616,7 +623,7 @@ class Parser:
     def parse_comments(self) -> None:
         """Parse the code and pick up comments."""
         tree = ast.parse(self.code, type_comments=True)
-        picker = VariableCommentPicker(self.code.splitlines(True), self.encoding)
+        picker = VariableCommentPicker(_physical_lines(self.code), self.encoding)
         picker.visit(tree)
         self.annotations = picker.annotations
         self.comments = picker.comments
@@ -626,6 +633,6 @@ class Parser:
 
     def parse_definition(self) -> None:
         """Parse the location of definitions from the code."""
-        parser = DefinitionFinder(self.code.splitlines(True))
+        parser = DefinitionFinder(_physical_lines(self.code))
         parser.parse()
         self.definitions = parser.definitions

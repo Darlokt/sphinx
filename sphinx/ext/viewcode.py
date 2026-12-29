@@ -314,7 +314,9 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
         linenos = 'inline' * env.config.viewcode_line_numbers
         highlighted = highlighter.highlight_block(code, lexer, linenos=linenos)
         # split the code into lines
-        lines = highlighted.splitlines()
+        # Only physical newlines delimit highlighted source lines. Other
+        # separators can occur inside string literals and comments.
+        lines = highlighted.removesuffix('\n').split('\n')
         # split off wrap markup from the first line of the actual code
         before, after = lines[0].split('<pre>')
         lines[0:1] = [before + '<pre>', after]
