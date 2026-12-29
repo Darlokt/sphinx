@@ -2052,7 +2052,9 @@ def test_viewcode_compares_source_once_per_module(
 
     monkeypatch.setattr(viewcode._Snapshot, '__eq__', compare)
     app.connect('viewcode-find-source-info', lambda _app, _module: info)
-    assert viewcode.env_get_outdated(app, app.env, set(), set(), set()) == []
+    docnames: list[str] = []
+    viewcode.env_before_read_docs(app, app.env, docnames)
+    assert not docnames
     assert comparisons == 1
 
 
@@ -2238,6 +2240,33 @@ def test_viewcode_retired_provider(app: SphinxTestApp) -> None:
     filename.unlink()
     app.build()
     assert not viewcode.get_source_pages(app)
+
+
+@pytest.mark.sphinx(
+    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-generated-request'
+)
+def test_viewcode_generated_request_retired(app: SphinxTestApp) -> None:
+    available = True
+
+    def generate(app: Sphinx, tree: nodes.document) -> None:
+        if app.env.docname == 'zz-api' and available:
+            tree += nodes.paragraph('', '', viewcode.make_source_link(app, 'demo'))
+
+    def provide(_app: Sphinx, module: str) -> viewcode.SourceInfo:
+        assert available
+        assert module == 'demo'
+        return viewcode.SourceInfo('example = 1', {})
+
+    _api(app, 'Generated content.\n')
+    app.connect('doctree-read', generate)
+    app.connect('viewcode-find-source-info', provide)
+    app.connect('env-get-outdated', lambda *_: ['zz-api'], priority=100)
+    app.build()
+    assert viewcode.get_source_pages(app) == {'demo': '_modules/demo'}
+    available = False
+    app.build()
+    assert not viewcode.get_source_pages(app)
+    assert 'demo.html' not in (app.outdir / 'zz-api.html').read_text()
 
 
 @pytest.mark.sphinx(

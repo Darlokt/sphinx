@@ -125,6 +125,12 @@ Configuration
    The result changes only the module; the documented attribute name is retained.
    To change the source name as well, use :event:`viewcode-resolve-source`.
 
+   .. versionchanged:: 9.3
+      On incremental builds both resolution events can run before reading
+      documents, with no current document. Prepare lookup data by
+      :event:`builder-inited` and use the supplied module and member names.
+      For a document-specific link, use :func:`make_source_link` during reading.
+
    :param app: The Sphinx application object.
    :param modname: The name of the module that the attribute belongs to.
    :param attribute: The name of the member to follow.
@@ -303,6 +309,8 @@ Extension interfaces
 
    Resolution results are reused within each reader process during a build,
    including unsuccessful lookups, and are refreshed on subsequent builds.
+   As with :event:`viewcode-follow-imported`, handlers can run without a
+   current document when checking retained requests.
    Handlers must return consistent locations for the same documented object
    during a build. The parent process uses results from parallel readers;
    conflicting bindings, including available versus unavailable objects, raise

@@ -582,20 +582,27 @@ def env_get_outdated(
     removed: Set[str],
 ) -> list[str]:
     state = _state(env)
-    previous = state.sources.copy()
-    previous_bindings = state.bindings.copy()
     state.fresh.clear()
     state.fresh_bindings.clear()
-    run = _Run()
-    app.__dict__['_viewcode_run'] = run
+    app.__dict__['_viewcode_run'] = _Run()
+    return []
+
+
+def env_before_read_docs(
+    app: Sphinx, env: BuildEnvironment, docnames: list[str]
+) -> None:
+    # Only now has the builder combined all env-get-outdated results. A new
+    # read can retire a request whose input no longer exists.
+    state, run = _state(env), _run(app)
+    previous = state.sources.copy()
+    previous_bindings = state.bindings.copy()
+    scheduled = set(docnames)
     outdated: set[str] = set()
     changed_sources: dict[str, bool] = {}
     for docname, requests in state.requests.items():
-        if docname in removed:
-            continue
         if requests:
             run.previous_owners.add(docname)
-        if docname in changed or docname in added:
+        if docname in scheduled:
             run.pending_rereads.add(docname)
             continue
         for request in requests:
@@ -613,7 +620,7 @@ def env_get_outdated(
                 if changed_sources[source.module]:
                     outdated.add(docname)
     run.pending_rereads.update(outdated)
-    return sorted(outdated)
+    docnames.extend(sorted(outdated))
 
 
 def env_purge_doc(app: Sphinx, env: BuildEnvironment, docname: str) -> None:
@@ -1215,6 +1222,7 @@ def setup(app: Sphinx) -> ExtensionMetadata:
         'viewcode_line_numbers', False, 'html', types=frozenset({bool})
     )
     app.connect('env-get-outdated', env_get_outdated)
+    app.connect('env-before-read-docs', env_before_read_docs)
     app.connect('doctree-read', doctree_read)
     app.connect('env-merge-info', env_merge_info)
     app.connect('env-purge-doc', env_purge_doc)
