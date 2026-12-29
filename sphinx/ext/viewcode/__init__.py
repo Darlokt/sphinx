@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 import sphinx
 from sphinx.ext.viewcode._collect import (
     ViewcodeAnchorTransform,
+    _merge_modules,
+    _purge_modules,
     doctree_read,
-    env_merge_info,
-    env_purge_doc,
     viewcode_anchor,
 )
 from sphinx.ext.viewcode._html import collect_pages
@@ -37,8 +37,8 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     )
     app.add_config_value('viewcode_line_numbers', False, 'env', types=frozenset({bool}))
     app.connect('doctree-read', doctree_read)
-    app.connect('env-merge-info', env_merge_info)
-    app.connect('env-purge-doc', env_purge_doc)
+    app.connect('env-merge-info', _merge_modules)
+    app.connect('env-purge-doc', _purge_modules)
     app.connect('html-collect-pages', collect_pages)
     # app.add_config_value(
     #     'viewcode_include_modules', [], 'env', types=frozenset({list, tuple})
