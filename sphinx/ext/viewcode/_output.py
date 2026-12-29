@@ -151,12 +151,32 @@ def _write_json(path: Path, data: Mapping[str, str]) -> None:
                 logger.debug('viewcode could not remove cache temporary: %s', temporary)
 
 
+def _can_confirm_writes(app: Sphinx) -> bool:
+    """Check whether write failures or warnings prevent confirming delivery."""
+    if app.builder._write_failed:
+        return False
+    if not app._warncount:
+        return True
+
+    from sphinx.builders.dirhtml import DirectoryHTMLBuilder
+    from sphinx.builders.epub3 import Epub3Builder
+    from sphinx.builders.html import StandaloneHTMLBuilder
+
+    # Other writers may report a failed write only through a warning.
+    # Sphinx sets the exit status for -W after build-finished.
+    return not app._fail_on_warnings and type(app.builder) in {
+        StandaloneHTMLBuilder,
+        DirectoryHTMLBuilder,
+        Epub3Builder,
+    }
+
+
 def build_finished(app: Sphinx, exception: Exception | None) -> None:
     """Confirm pending links only after page collection and writing succeed."""
     run = _run(app)
     if exception is not None or app.statuscode or not run.collected:
         return
-    if app._warncount:
+    if not _can_confirm_writes(app):
         return
 
     if run.pending_link_signatures is not None:

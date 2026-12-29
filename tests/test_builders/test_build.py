@@ -123,6 +123,27 @@ def test_image_glob(app: SphinxTestApp) -> None:
     assert extract_element(doctree, 0, 3, 0)['uri'] == 'subdir/svgimg.*'
 
 
+@pytest.mark.sphinx(
+    'text', testroot='toctree-multiple-parents', srcdir='write-dependencies'
+)
+def test_specific_write_dependencies(app: SphinxTestApp) -> None:
+    def dependencies(_app: Sphinx, _env: BuildEnvironment) -> Iterator[str]:
+        yield 'alpha'
+        yield 'removed'
+
+    listener = app.connect('env-updated', dependencies)
+    selected = app.srcdir / 'delta.rst'
+    app.build(filenames=[selected])
+    dependency = app.outdir / 'alpha.txt'
+    assert dependency.exists()
+    assert (app.outdir / 'delta.txt').exists()
+    assert not (app.outdir / 'bravo.txt').exists()
+    app.disconnect(listener)
+    dependency.unlink()
+    app.build(filenames=[selected])
+    assert not dependency.exists()
+
+
 @pytest.mark.sphinx('text', testroot='basic', parallel=2, srcdir='single-reader')
 @pytest.mark.skipif(not parallel_available, reason='requires parallel readers')
 def test_single_document_read(app: SphinxTestApp) -> None:
@@ -146,24 +167,3 @@ def test_single_document_read(app: SphinxTestApp) -> None:
     assert reads == ['extra']
     assert not merged
     assert 'Extra' in (app.outdir / 'extra.txt').read_text()
-
-
-@pytest.mark.sphinx(
-    'text', testroot='toctree-multiple-parents', srcdir='write-dependencies'
-)
-def test_specific_write_dependencies(app: SphinxTestApp) -> None:
-    def dependencies(_app: Sphinx, _env: BuildEnvironment) -> Iterator[str]:
-        yield 'alpha'
-        yield 'removed'
-
-    listener = app.connect('env-updated', dependencies)
-    selected = app.srcdir / 'delta.rst'
-    app.build(filenames=[selected])
-    dependency = app.outdir / 'alpha.txt'
-    assert dependency.exists()
-    assert (app.outdir / 'delta.txt').exists()
-    assert not (app.outdir / 'bravo.txt').exists()
-    app.disconnect(listener)
-    dependency.unlink()
-    app.build(filenames=[selected])
-    assert not dependency.exists()

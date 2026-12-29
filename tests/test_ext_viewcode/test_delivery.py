@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,8 @@ from sphinx.builders.html import StandaloneHTMLBuilder
 from sphinx.errors import ExtensionError
 from sphinx.ext import viewcode
 from sphinx.ext.viewcode import _output
+from sphinx.util import logging
+from sphinx.util.parallel import parallel_available
 
 from tests.test_ext_viewcode._support import (
     _check_source_links,
@@ -20,6 +23,8 @@ from tests.test_ext_viewcode._support import (
 if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any
+
+    from docutils import nodes
 
     from sphinx.application import Sphinx
     from sphinx.testing.util import SphinxTestApp
@@ -90,6 +95,113 @@ def test_viewcode_targeted_writes(app: SphinxTestApp) -> None:
     app.build(filenames=[sibling])
     assert 'virtual.html#f' not in page.read_text()
     _check_source_links(app)
+
+
+@pytest.mark.sphinx(
+    'html',
+    confoverrides={'viewcode_follow_imported_members': False},
+)
+@pytest.mark.parametrize(
+    'failure',
+    [
+        'render',
+        'write',
+        pytest.param(
+            'worker',
+            marks=[
+                pytest.mark.sphinx(parallel=2),
+                pytest.mark.skipif(not parallel_available, reason='requires fork'),
+            ],
+        ),
+    ],
+)
+def test_viewcode_retry_writes(
+    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
+    tags = {'f': ('def', 1, 1)}
+    app.connect('viewcode-find-source', lambda *_: ('def f(): pass\n', tags))
+    app.build()
+    owner = app.outdir / 'zz-api.html'
+    assert 'virtual.html#f' in owner.read_text()
+
+    # With parallel writing the first document stays in the parent.
+    sibling = app.srcdir / 'filler-1.rst'
+    parent = os.getpid()
+    render = StandaloneHTMLBuilder._render_page
+    write = Path.write_text
+
+    def fail_render(
+        builder: StandaloneHTMLBuilder, template: str, ctx: dict[str, Any]
+    ) -> str:
+        if ctx['pagename'] == 'zz-api':
+            raise UnicodeError
+        return render(builder, template, ctx)
+
+    def fail_write(path: Path, data: str, **kwargs: Any) -> int:
+        if path == owner:
+            assert (os.getpid() != parent) == (failure == 'worker')
+            msg = 'page unavailable'
+            raise OSError(msg)
+        return write(path, data, **kwargs)
+
+    tags.clear()
+    with monkeypatch.context() as patch:
+        if failure == 'render':
+            patch.setattr(StandaloneHTMLBuilder, '_render_page', fail_render)
+        else:
+            patch.setattr(Path, 'write_text', fail_write)
+        app.build(filenames=[sibling])
+    assert 'virtual.html#f' in owner.read_text()
+    assert 'zz-api' in app.warning.getvalue()
+
+    # A subsequent successful retry must clear the pending write even if
+    # another diagnostic is emitted while writing the document.
+    written: list[str] = []
+
+    def warn(_app: Sphinx, _tree: nodes.document, docname: str) -> None:
+        written.append(docname)
+        if docname == 'zz-api':
+            logging.getLogger(__name__).warning('unrelated warning')
+
+    app.connect('doctree-resolved', warn)
+    app.build(filenames=[sibling])
+    assert 'virtual.html#f' not in owner.read_text()
+    assert 'unrelated warning' in app.warning.getvalue()
+    written.clear()
+    app.build(filenames=[sibling])
+    assert 'zz-api' not in written
+
+
+@pytest.mark.sphinx(
+    'html',
+    confoverrides={'viewcode_follow_imported_members': False},
+)
+@pytest.mark.parametrize('writer', ['custom', 'strict'])
+def test_viewcode_unconfirmed_warning(app: SphinxTestApp, writer: str) -> None:
+    if writer == 'custom':
+        # A third-party writer may report failures only through warnings.
+        class CustomBuilder(StandaloneHTMLBuilder):
+            pass
+
+        app.builder = CustomBuilder(app, app.env)
+        app.builder.init()
+    else:
+        app._fail_on_warnings = True
+
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
+    app.connect(
+        'viewcode-find-source',
+        lambda *_: ('def f(): pass\n', {'f': ('def', 1, 1)}),
+    )
+    logging.getLogger(__name__).warning('unconfirmed write')
+    app.build()
+    assert app.statuscode == (1 if writer == 'strict' else 0)
+
+    written: list[str] = []
+    app.connect('doctree-resolved', lambda _app, _tree, name: written.append(name))
+    app.build(filenames=[app.srcdir / 'filler-1.rst'])
+    assert 'zz-api' in written
 
 
 @pytest.mark.parametrize('bad_data', [None, 'not json', '[]', '{"api": null}'])

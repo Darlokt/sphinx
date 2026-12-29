@@ -1234,6 +1234,7 @@ class StandaloneHTMLBuilder(Builder):
         try:
             output = self._render_page(templatename, ctx)
         except UnicodeError:
+            self._write_failed = True
             logger.warning(
                 __(
                     'a Unicode error occurred when rendering the page %s. '
@@ -1274,6 +1275,7 @@ class StandaloneHTMLBuilder(Builder):
                 output, encoding=ctx['encoding'], errors='xmlcharrefreplace'
             )
         except OSError as err:
+            self._write_failed = True
             logger.warning(__('error writing file %s: %s'), output_path, err)
         if self.copysource and ctx.get('sourcename'):
             # copy the source file for the "show source" link

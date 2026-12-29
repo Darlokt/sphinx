@@ -73,6 +73,9 @@ Bugs fixed
   Track ZIP archives as source dependencies. Report failures to read or
   record pending link changes before writing.
 
+* viewcode: Avoid repeatedly rewriting documents after unrelated warnings
+  while retaining retries for failed HTML page writes in parallel builds.
+
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade
 * #14822: LaTeX: duplicate destination warnings for wrapped long
