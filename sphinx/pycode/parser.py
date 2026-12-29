@@ -539,6 +539,10 @@ class DefinitionFinder(TokenProcessor):
                 break
             if token == COMMENT:
                 pass
+            elif token == OP and token.value in {'(', '[', '{'}:
+                # An @ inside an expression is an operator, not a decorator.
+                closing = {'(': ')', '[': ']', '{': '}'}[token.value]
+                self.fetch_until([OP, closing])
             elif token == [OP, '@'] and (
                 self.previous is None
                 or self.previous.match(NEWLINE, NL, INDENT, DEDENT)

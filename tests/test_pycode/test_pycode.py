@@ -183,6 +183,51 @@ def test_ModuleAnalyzer_find_attr_docs() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ('opening', 'closing'), [('(', ')'), ('[', '][0]'), ('{', '}')]
+)
+@pytest.mark.parametrize(
+    ('definition', 'name', 'kind'),
+    [
+        ('def second():\n    return 42', 'second', 'def'),
+        ('async def second():\n    return 42', 'second', 'def'),
+        ('class Second:\n    pass', 'Second', 'class'),
+    ],
+)
+@pytest.mark.parametrize('decorated', [False, True])
+def test_definition_ranges_after_matrix_operator(
+    opening: str,
+    closing: str,
+    definition: str,
+    name: str,
+    kind: str,
+    decorated: bool,
+) -> None:
+    decorators = (
+        '@(\n    lambda function: function\n)\n# comment\n\n@decorator\n'
+        if decorated
+        else ''
+    )
+    code = (
+        f'def first(a, b):\n    return {opening}\n        a\n        @ b\n    {closing}\n\n'
+        f'{decorators}{definition}\n'
+    )
+    analyzer = ModuleAnalyzer.for_string(code, 'matrix_example')
+    assert analyzer.find_tags() == {
+        'first': ('def', 1, 5),
+        name: (kind, 7, 14 if decorated else 8),
+    }
+
+
+def test_definition_ranges_after_explicit_matrix_continuation() -> None:
+    code = 'def first(a, b):\n    return a \\\n        @ b\n\ndef second():\n    return 42\n'
+    analyzer = ModuleAnalyzer.for_string(code, 'matrix_example')
+    assert analyzer.find_tags() == {
+        'first': ('def', 1, 3),
+        'second': ('def', 5, 6),
+    }
+
+
 def test_ModuleAnalyzer_find_attr_docs_for_posonlyargs_method() -> None:
     code = (
         'class Foo(object):\n'
