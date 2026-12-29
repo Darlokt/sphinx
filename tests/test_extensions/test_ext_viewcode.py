@@ -27,6 +27,7 @@ from docutils import nodes
 from sphinx import addnodes, highlighting, pycode
 from sphinx._cli.util.errors import strip_escape_sequences
 from sphinx.builders.dummy import DummyBuilder
+from sphinx.builders.epub3 import Epub3Builder
 from sphinx.builders.html import StandaloneHTMLBuilder
 from sphinx.errors import ExtensionError
 from sphinx.ext import viewcode
@@ -2632,8 +2633,9 @@ _EPUB_CONFIG = {
 }
 
 
+# Import the builder at collection so rollback_sysmodules preserves its base class.
 @pytest.mark.sphinx(
-    'epub',
+    Epub3Builder.name,
     testroot='ext-viewcode-rewrite',
     srcdir='viewcode-epub-target',
     confoverrides=_EPUB_CONFIG,
