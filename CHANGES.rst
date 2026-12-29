@@ -52,6 +52,8 @@ Bugs fixed
 * EPUB: Exclude nested doctree caches, build information backups and retired
   viewcode pages from the archive. Omit retired pages from navigation and
   the spine, and write documents replacing them during targeted builds.
+  Match source backlinks to the IDs in the generated XHTML.
+  Rebuild when ``viewcode_enable_epub`` changes.
 
 * pycode: Avoid accumulating duplicate property accessors on repeated parses.
 
