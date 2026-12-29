@@ -45,6 +45,8 @@ Bugs fixed
   viewcode pages from the archive. Omit retired pages from navigation and
   the spine, and write documents replacing them during targeted builds.
 
+* pycode: Avoid accumulating duplicate property accessors on repeated parses.
+
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade
 * #14822: LaTeX: duplicate destination warnings for wrapped long

@@ -19,7 +19,9 @@ from sphinx.pycode.ast import unparse as ast_unparse
 
 if TYPE_CHECKING:
     from inspect import Signature
-    from typing import Any
+    from typing import Any, Literal
+
+    type _DefinitionTag = tuple[Literal['class', 'def'], int, int]
 
 AssignmentLike = ast.Assign | ast.AnnAssign | ast.TypeAlias
 AssignmentLikeType = (ast.Assign, ast.AnnAssign, ast.TypeAlias)
@@ -527,16 +529,21 @@ class DefinitionFinder(TokenProcessor):
         super().__init__(lines)
         self.decorator: Token | None = None
         self.context: list[str] = []
-        self.indents: list[tuple[str, str | None, int | None]] = []
+        self.indents: list[
+            tuple[Literal['other'], None, None]
+            | tuple[Literal['def', 'class'], str, int]
+        ] = []
         self.definitions: dict[str, tuple[str, int, int]] = {}
+        self.definition_occurrences: dict[str, list[_DefinitionTag]] = {}
 
-    def add_definition(self, name: str, entry: tuple[str, int, int]) -> None:
+    def add_definition(self, name: str, entry: _DefinitionTag) -> None:
         """Add a location of definition."""
         if self.indents and self.indents[-1][0] == entry[0] == 'def':
             # ignore definition of inner function
             pass
         else:
             self.definitions[name] = entry
+            self.definition_occurrences.setdefault(name, []).append(entry)
 
     def parse(self) -> None:
         """Parse the code to obtain location of definitions."""
@@ -565,25 +572,28 @@ class DefinitionFinder(TokenProcessor):
             elif token == DEDENT:
                 self.finalize_block()
 
-    def parse_definition(self, typ: str) -> None:
+    def parse_definition(self, typ: Literal['class', 'def']) -> None:
         """Parse AST of definition."""
         name = self.fetch_token()
-        self.context.append(name.value)  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+        assert name is not None
+        self.context.append(name.value)
         funcname = '.'.join(self.context)
 
         if self.decorator:
             start_pos = self.decorator.start[0]
             self.decorator = None
         else:
-            start_pos = name.start[0]  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+            start_pos = name.start[0]
 
         self.fetch_until([OP, ':'])
-        if self.fetch_token().match(COMMENT, NEWLINE):  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+        token = self.fetch_token()
+        assert token is not None
+        if token.match(COMMENT, NEWLINE):
             self.fetch_until(INDENT)
             self.indents.append((typ, funcname, start_pos))
         else:
             # one-liner
-            self.add_definition(funcname, (typ, start_pos, name.end[0]))  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+            self.add_definition(funcname, (typ, start_pos, name.end[0]))
             self.context.pop()
 
     def finalize_block(self) -> None:
@@ -591,11 +601,12 @@ class DefinitionFinder(TokenProcessor):
         definition = self.indents.pop()
         if definition[0] != 'other':
             typ, funcname, start_pos = definition
-            end_pos = self.current.end[0] - 1  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+            assert self.current is not None
+            end_pos = self.current.end[0] - 1
             while emptyline_re.match(self.get_line(end_pos)):
                 end_pos -= 1
 
-            self.add_definition(funcname, (typ, start_pos, end_pos))  # type: ignore[arg-type]
+            self.add_definition(funcname, (typ, start_pos, end_pos))
             self.context.pop()
 
 
@@ -612,8 +623,10 @@ class Parser:
         self.comments: dict[tuple[str, str], str] = {}
         self.deforders: dict[str, int] = {}
         self.definitions: dict[str, tuple[str, int, int]] = {}
+        self.definition_occurrences: dict[str, list[_DefinitionTag]] = {}
         self.finals: list[str] = []
         self.overloads: dict[str, list[Signature]] = {}
+        self.accessors: dict[str, list[tuple[int, str]]] = {}
 
     def parse(self) -> None:
         """Parse the source code."""
@@ -623,6 +636,9 @@ class Parser:
     def parse_comments(self) -> None:
         """Parse the code and pick up comments."""
         tree = ast.parse(self.code, type_comments=True)
+        self.accessors = {}
+        self._find_accessors(tree)
+
         picker = VariableCommentPicker(_physical_lines(self.code), self.encoding)
         picker.visit(tree)
         self.annotations = picker.annotations
@@ -631,8 +647,32 @@ class Parser:
         self.finals = picker.finals
         self.overloads = picker.overloads
 
+    def _find_accessors(self, parent: ast.AST, prefix: str = '') -> None:
+        # Unlike VariableCommentPicker, include alternate implementations in
+        # exception handlers. Stop at function bodies and let DefinitionFinder
+        # supply the source ranges.
+        for node in ast.iter_child_nodes(parent):
+            if isinstance(node, ast.ClassDef):
+                self._find_accessors(node, prefix + node.name + '.')
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = prefix + node.name
+                for decorator in node.decorator_list:
+                    if isinstance(decorator, ast.Name):
+                        kind = decorator.id
+                    elif isinstance(decorator, ast.Attribute):
+                        kind = decorator.attr
+                    else:
+                        continue
+                    if kind in {'property', 'cached_property'}:
+                        kind = 'getter'
+                    if kind in {'getter', 'setter', 'deleter'}:
+                        self.accessors.setdefault(name, []).append((node.lineno, kind))
+            elif isinstance(node, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                self._find_accessors(node, prefix)
+
     def parse_definition(self) -> None:
         """Parse the location of definitions from the code."""
         parser = DefinitionFinder(_physical_lines(self.code))
         parser.parse()
         self.definitions = parser.definitions
+        self.definition_occurrences = parser.definition_occurrences

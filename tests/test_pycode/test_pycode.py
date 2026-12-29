@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import pickle
 import sys
 from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
@@ -11,6 +13,7 @@ import pytest
 import sphinx
 from sphinx.errors import PycodeError
 from sphinx.pycode import ModuleAnalyzer
+from sphinx.pycode.parser import Parser
 
 SPHINX_MODULE_PATH = Path(sphinx.__file__).resolve().with_suffix('.py')
 
@@ -241,9 +244,210 @@ def test_ModuleAnalyzer_find_attr_docs_for_posonlyargs_method() -> None:
     assert analyzer.tagorder == {'Foo': 0, 'Foo.__init__': 1, 'Foo.attr': 2}
 
 
+def test_definition_occurrences_and_accessors() -> None:
+    code = """class Example:
+    @property
+    def value(self):
+        return 1
+
+    @value.setter
+    def value(self, value):
+        pass
+
+    @value.deleter
+    def value(self):
+        pass
+"""
+    analyzer = ModuleAnalyzer.for_string(code, 'example')
+    assert analyzer.find_tags()['Example.value'] == ('def', 10, 12)
+    assert analyzer._get_definition_index().find('Example.value') == ('def', 10, 12)
+    assert analyzer._get_definition_index().find('Example.value', first_line=3) == (
+        'def',
+        2,
+        4,
+    )
+    assert analyzer._get_definition_index().find(
+        'Example.value', accessor='getter'
+    ) == ('def', 2, 4)
+    assert analyzer._get_definition_index().find(
+        'Example.value', accessor='setter'
+    ) == ('def', 6, 8)
+    assert analyzer._get_definition_index().find(
+        'Example.value', accessor='deleter'
+    ) == (
+        'def',
+        10,
+        12,
+    )
+    assert analyzer._get_definition_index().find('Example.value', first_line=99) is None
+    assert analyzer._get_definition_index().find(
+        'Example.value', first_line=10, accessor='getter'
+    ) == (
+        'def',
+        2,
+        4,
+    )
+    assert analyzer._get_definition_index().find('missing') is None
+
+
+@pytest.mark.parametrize(
+    ('role', 'decorator'),
+    [('getter', 'property'), ('setter', 'value.setter'), ('deleter', 'value.deleter')],
+)
+def test_repeated_accessor(role: str, decorator: str) -> None:
+    analyzer = ModuleAnalyzer.for_string(
+        'class Example:\n'
+        f'    @{decorator}\n'
+        '    def value(self): pass\n'
+        f'    @value.{role}\n'
+        '    def value(self): pass\n',
+        'example',
+    )
+    index = pickle.loads(pickle.dumps(analyzer._get_definition_index()))
+    assert index.find('Example.value', accessor=role) is None
+    assert index.find('Example.value', first_line=99, accessor=role) is None
+    assert index.find('Example.value', first_line=2, accessor=role) == ('def', 2, 3)
+    assert index.find('Example.value', first_line=5, accessor=role) == ('def', 4, 5)
+    assert analyzer.find_tags()['Example.value'] == ('def', 4, 5)
+
+
+def test_accessor_in_repeated_class() -> None:
+    analyzer = ModuleAnalyzer.for_string(
+        'class Example:\n'
+        '    @property\n'
+        '    def value(self): return 1\n'
+        'class Example:\n'
+        '    @property\n'
+        '    def value(self): return 2\n',
+        'example',
+    )
+    assert (
+        analyzer._get_definition_index().find('Example.value', accessor='getter')
+        is None
+    )
+    assert analyzer._get_definition_index().find('Example.value', first_line=5) == (
+        'def',
+        5,
+        6,
+    )
+    assert analyzer._get_definition_index().find('Example') == ('class', 4, 6)
+
+
+def test_conditional_accessors() -> None:
+    analyzer = ModuleAnalyzer.for_string(
+        'if enabled:\n'
+        '    class Example:\n'
+        '        if available:\n'
+        '            @property\n'
+        '            def value(self): return 1\n'
+        '        else:\n'
+        '            @property\n'
+        '            def value(self): return 2\n'
+        '        try:\n'
+        '            import optional\n'
+        '        except ImportError:\n'
+        '            @value.setter\n'
+        '            def value(self, new): pass\n',
+        'example',
+    )
+    find = analyzer._get_definition_index().find
+    assert find('Example.value', accessor='setter') == ('def', 12, 13)
+    assert find('Example.value', accessor='getter') is None
+    assert find('Example.value', first_line=7, accessor='getter') == ('def', 7, 8)
+    # A stale getter line now points into the setter.
+    assert find('Example.value', first_line=12, accessor='getter') is None
+
+
+def test_undecorated_accessor() -> None:
+    analyzer = ModuleAnalyzer.for_string(
+        'class Example:\n'
+        '    def get_value(self): return 1\n'
+        '    value = property(get_value)\n'
+        '    @value.setter\n'
+        '    def value(self, new): pass\n',
+        'example',
+    )
+    find = analyzer._get_definition_index().find
+    assert find('Example.get_value', accessor='getter') is None
+    assert find('Example.get_value', first_line=2, accessor='getter') == ('def', 2, 2)
+    assert find('Example.value', first_line=4, accessor='getter') is None
+
+
+def test_definition_index_with_type_alias() -> None:
+    analyzer = ModuleAnalyzer.for_string(
+        '#: An alias.\ntype Alias = int\n\ndef example(): pass\n', 'example'
+    )
+    assert analyzer.find_tags() == {'example': ('def', 4, 4)}
+    assert analyzer.find_attr_docs() == {('', 'Alias'): ['An alias.', '']}
+
+
+def test_definition_index_serialization() -> None:
+    analyzer = ModuleAnalyzer.for_string(
+        'class Example:\n'
+        '    @property\n'
+        '    def value(self): return 1\n'
+        '    @value.setter\n'
+        '    def value(self, value): pass\n',
+        'example',
+    )
+    index = pickle.loads(pickle.dumps(analyzer._get_definition_index()))
+    assert index.find('Example.value') == ('def', 4, 5)
+    assert index.find('Example.value', accessor='getter') == ('def', 2, 3)
+    assert index.find('Example.value', first_line=3) == ('def', 2, 3)
+    assert index.find('Example.value', first_line=999) is None
+    assert index.find('Example.value', first_line=999, accessor='setter') == (
+        'def',
+        4,
+        5,
+    )
+    index.occurrences.clear()
+    assert analyzer._get_definition_index().find(
+        'Example.value', accessor='getter'
+    ) == ('def', 2, 3)
+
+
+def test_definition_lookup_reuses_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    analyzer = ModuleAnalyzer.for_string(
+        'class Example:\n'
+        '    @property\n'
+        '    def value(self): return 1\n'
+        '    @value.setter\n'
+        '    def value(self, value): pass\n',
+        'example',
+    )
+    analyzer.find_tags()
+
+    def unexpected_parse(*args: object, **kwargs: object) -> None:
+        pytest.fail('definition lookup reparsed analyzed source')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, 'parse', unexpected_parse)
+        assert analyzer._get_definition_index().find(
+            'Example.value', accessor='getter'
+        ) == (
+            'def',
+            2,
+            3,
+        )
+        assert analyzer._get_definition_index().find(
+            'Example.value', accessor='setter'
+        ) == (
+            'def',
+            4,
+            5,
+        )
+
+
 def test_definition_physical_lines() -> None:
     code = 'a = "foo\u2028bar"\n# before\fafter\ndef f(): pass\n'
     code += 'x = 42  #: Documented.\n'
     analyzer = ModuleAnalyzer.for_string(code, 'example')
     assert analyzer.find_tags()['f'] == ('def', 3, 3)
     assert analyzer.find_attr_docs()['', 'x'] == ['Documented.', '']
+
+
+def test_repeated_parse_replaces_accessors() -> None:
+    parser = Parser('class C:\n    @property\n    def x(self): pass\n')
+    for _ in range(2):
+        parser.parse()
+        assert parser.accessors == {'C.x': [(3, 'getter')]}
