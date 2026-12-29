@@ -248,7 +248,10 @@ Extension interfaces
    before :event:`doctree-read` finishes. Viewcode collects attached nodes
    after the event. Discarding the node leaves no request.
    ``fullname=None`` requests the complete module, including modules without
-   object tags. For object links, ``target_id`` may identify an existing
+   object tags. Supply a dotted module name with nonempty components and
+   no slashes, backslashes or null characters. Pass the original name,
+   including any Unicode characters, without URL encoding.
+   For object links, ``target_id`` may identify an existing
    documentation target. If the ID is missing when collection runs, viewcode
    warns (``viewcode.target``) and omits the backlink. The source link can
    still be generated.

@@ -40,6 +40,8 @@ Features added
 Bugs fixed
 ----------
 
+* dirhtml: Quote special characters in page URLs, including links to
+  virtual viewcode modules whose names contain a hash sign.
 * Builders: Honor explicit rewrite requests from ``env-updated`` when
   building selected source files.
 * viewcode: Refresh changed source links in targeted builds and output

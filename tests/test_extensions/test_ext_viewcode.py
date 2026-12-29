@@ -1428,6 +1428,29 @@ def test_viewcode_parallel_snapshots(app: SphinxTestApp, conflict: bool) -> None
 
 
 @pytest.mark.sphinx(
+    'dirhtml', testroot='ext-viewcode-rewrite', srcdir='viewcode-virtual'
+)
+def test_viewcode_virtual_module_uri(app: SphinxTestApp) -> None:
+    _api(app, 'Example.\n')
+
+    def attach(app: Sphinx, tree: nodes.document) -> None:
+        if app.env.docname == 'zz-api':
+            link = viewcode.make_source_link(app, 'examples.program#1')
+            tree += nodes.paragraph('', '', link)
+
+    app.connect('doctree-read', attach)
+    app.connect('viewcode-find-source-info', lambda *_: viewcode.SourceInfo('x', {}))
+    app.build()
+    assert (app.outdir / '_modules/examples/program#1/index.html').is_file()
+    assert (
+        '../_modules/examples/program%231/'
+        in (app.outdir / 'zz-api/index.html').read_text()
+    )
+    assert 'examples/program%231/' in (app.outdir / '_modules/index.html').read_text()
+    _check_source_links(app)
+
+
+@pytest.mark.sphinx(
     'dirhtml',
     testroot='ext-viewcode-rewrite',
     freshenv=True,

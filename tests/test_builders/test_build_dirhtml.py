@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 @pytest.mark.sphinx('dirhtml', testroot='builder-dirhtml')
 def test_dirhtml(app: SphinxTestApp) -> None:
+    assert app.builder.get_target_uri('docs#1/index') == 'docs%231/'
+    assert app.builder.get_target_uri('a%20b/c?d') == 'a%2520b/c%3Fd/'
+    assert app.builder.get_target_uri('a/δ') == 'a/%CE%B4/'
     app.build()
 
     assert (app.outdir / 'index.html').exists()
