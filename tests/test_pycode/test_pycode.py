@@ -11,8 +11,9 @@ from pathlib import Path
 import pytest
 
 import sphinx
+from sphinx import pycode
 from sphinx.errors import PycodeError
-from sphinx.pycode import ModuleAnalyzer
+from sphinx.pycode import ModuleAnalyzer, _source_definitions
 from sphinx.pycode.parser import Parser
 
 SPHINX_MODULE_PATH = Path(sphinx.__file__).resolve().with_suffix('.py')
@@ -436,6 +437,54 @@ def test_definition_lookup_reuses_analysis(monkeypatch: pytest.MonkeyPatch) -> N
             4,
             5,
         )
+
+
+@pytest.mark.parametrize('by_file', [False, True])
+def test_source_definitions_reuse_analysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_file: bool
+) -> None:
+    code = 'class Example:\n    @property\n    def value(self): return 1\n'
+    monkeypatch.setattr(ModuleAnalyzer, 'cache', {})
+    if by_file:
+        filename = tmp_path / 'example.py'
+        filename.write_text(code, encoding='utf-8')
+        analyzer = ModuleAnalyzer.for_file(filename, 'example')
+    else:
+        filename = None
+        analyzer = ModuleAnalyzer.for_string(code, 'example')
+        ModuleAnalyzer.cache['module', 'example'] = analyzer
+    analyzer.find_tags().clear()
+    before = ModuleAnalyzer.cache.copy()
+
+    def unexpected_parse(_parser: Parser) -> None:
+        pytest.fail('reparsed an existing definition index')
+
+    monkeypatch.setattr(Parser, 'parse', unexpected_parse)
+    index = _source_definitions('example', code, filename)
+    assert index.find('Example.value', accessor='getter') == ('def', 2, 3)
+    index.occurrences.clear()
+    index.accessors.clear()
+    assert analyzer._get_definition_index().find(
+        'Example.value', accessor='getter'
+    ) == ('def', 2, 3)
+    assert ModuleAnalyzer.cache == before
+
+
+def test_source_definitions_stale_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    code = 'def original(): pass\n'
+    analyzer = ModuleAnalyzer.for_string(code, 'example')
+    previous = analyzer._get_definition_index()
+    monkeypatch.setattr(ModuleAnalyzer, 'cache', {('module', 'example'): analyzer})
+    changed = _source_definitions('example', 'def changed(): pass\n', None)
+    assert changed.find('changed') == ('def', 1, 1)
+    assert analyzer.code == code
+
+    version = (999, 'test', (3, 13))
+    monkeypatch.setattr(pycode, '_DEFINITION_INDEX_VERSION', version)
+    refreshed = _source_definitions('example', code, None, previous=previous)
+    assert refreshed.version == version
+    assert refreshed.occurrences == previous.occurrences
+    assert analyzer._get_definition_index() == previous
 
 
 def test_definition_physical_lines() -> None:
