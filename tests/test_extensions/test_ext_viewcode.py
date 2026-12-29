@@ -1670,8 +1670,8 @@ def test_viewcode_registers_distinct_dependencies(
         note_dependency(path, docname=docname)
 
     monkeypatch.setattr(app.env, 'note_dependency', note)
-    viewcode._dependencies(app, 'zz-api', binding, snapshot)
-    viewcode._dependencies(app, 'zz-api', binding, snapshot)
+    viewcode._note_dependencies(app.env, 'zz-api', binding, snapshot)
+    viewcode._note_dependencies(app.env, 'zz-api', binding, snapshot)
     assert calls == [filename]
     assert filename in app.env.dependencies['zz-api']
 

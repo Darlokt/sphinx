@@ -1,4 +1,10 @@
-"""Add links to highlighted source and back to Python object descriptions."""
+"""Add links to highlighted source and back to Python object descriptions.
+
+Each document owns its source requests. Readers resolve those requests and
+cache module snapshots. After merging the readers' results, viewcode selects
+the visible links and pages for this build. The post-transform and the page
+collector both use that plan.
+"""
 
 from __future__ import annotations
 
@@ -60,17 +66,20 @@ _MISSING = object()
 type SourceTag = tuple[Literal['class', 'def', 'other'], int, int]
 type _Accessor = Literal['getter', 'setter', 'deleter']
 type _SourceKey = tuple[str, str | None, bool]
+type _Reference = tuple[str, _Request]
+type _Definition = tuple[str, SourceTag]
 
 
 @dataclass(frozen=True, slots=True)
 class SourceInfo:
     """A complete module source snapshot supplied by an extension.
 
-    ``tags`` maps source names to ``(kind, first_line, last_line)`` tuples.
-    Published ranges use one-based, inclusive lines. ``filename`` is a dependency,
-    absolute or relative to the source directory. ``lexer`` overrides the source
-    lexer.
-    Viewcode copies the mapping when accepting the snapshot.
+    :param code: Complete, decoded source text.
+    :param tags: Mapping of source names to :py:type:`SourceTag` tuples.
+        Viewcode copies the mapping when accepting the snapshot.
+    :param filename: Optional dependency, absolute or relative to the
+        documentation source directory.
+    :param lexer: Optional lexer registered with Sphinx or Pygments.
     """
 
     code: str
@@ -98,6 +107,8 @@ class _Resolved(NamedTuple):
 
 
 class _Request(NamedTuple):
+    """A source link and its optional, independently visible backlink target."""
+
     module: str
     fullname: str | None
     target_id: str | None
@@ -121,6 +132,8 @@ class _Snapshot:
 
 @dataclass
 class _State:
+    """Document requests and analysis merged from readers and saved between builds."""
+
     requests: dict[str, set[_Request]] = field(default_factory=dict)
     bindings: dict[_SourceKey, _Resolved | None] = field(default_factory=dict)
     sources: dict[str, _Snapshot | None] = field(default_factory=dict)
@@ -138,12 +151,19 @@ class _Page:
 
 @dataclass(frozen=True)
 class _PublicationPlan:
+    """Finalized pages and link destinations that writers treat as read-only."""
+
     pages: dict[str, _Page]
-    links: dict[tuple[str, _Request], tuple[str, str]]
+    links: dict[_Reference, tuple[str, str]]
 
 
 @dataclass
 class _Run:
+    """Bookkeeping for one build.
+
+    Forked readers start fresh. Writers inherit the finalized plan.
+    """
+
     process_id: int = field(default_factory=os.getpid)
     pending_rereads: set[str] = field(default_factory=set)
     paths: dict[str, Path] = field(default_factory=dict)
@@ -151,44 +171,46 @@ class _Run:
     binding_conflicts: set[_SourceKey] = field(default_factory=set)
     plan: _PublicationPlan | None = None
     previous_owners: set[str] = field(default_factory=set)
-    link_signatures: dict[str, str] | None = None
+    pending_link_signatures: dict[str, str] | None = None
     highlight_keys: set[str] = field(default_factory=set)
     collected: bool = False
 
 
 def _state(env: BuildEnvironment) -> _State:
-    state = getattr(env, '_viewcode_state', None)
+    state: _State | None = getattr(env, '_viewcode_state', None)
     if state is None:
         state = _State()
         env.__dict__['_viewcode_state'] = state
-    return cast('_State', state)
+    return state
 
 
 def _run(app: Sphinx) -> _Run:
-    run = getattr(app, '_viewcode_run', None)
-    if run is not None and run.process_id != os.getpid() and run.plan is not None:
-        # Writing workers consume the same immutable publication plan.
-        run.process_id = os.getpid()
-    if run is None or run.process_id != os.getpid():
-        if run is not None:
-            # Forked readers acquire their own module snapshots. A later worker
-            # may inherit a snapshot merged from an earlier worker.
-            _state(app.env).fresh.clear()
-            _state(app.env).fresh_bindings.clear()
-        run = _Run()
-        app.__dict__['_viewcode_run'] = run
-    return cast('_Run', run)
+    """Initialize process-local state before checking cached bindings or snapshots."""
+    run: _Run | None = getattr(app, '_viewcode_run', None)
+    pid = os.getpid()
+    if run is not None:
+        if run.process_id == pid:
+            return run
+        if run.plan is not None:
+            run.process_id = pid
+            return run
+
+        # A forked reader may inherit results merged from an earlier batch.
+        state = _state(app.env)
+        state.fresh.clear()
+        state.fresh_bindings.clear()
+
+    run = _Run(process_id=pid)
+    app.__dict__['_viewcode_run'] = run
+    return run
 
 
 @lru_cache(maxsize=512)
 def _module_page(module: str) -> str:
-    if (
-        not module
-        or any(part in {'', '.', '..'} for part in module.split('.'))
-        or any(c in module for c in '/\\\x00')
-    ):
+    parts = module.split('.')
+    if '' in parts or any(c in module for c in '/\\\x00'):
         raise ExtensionError(__('Invalid viewcode module name: %r') % module)
-    return PurePosixPath(OUTPUT_DIRNAME, *module.split('.')).as_posix()
+    return PurePosixPath(OUTPUT_DIRNAME, *parts).as_posix()
 
 
 def _source_error(module: str, detail: str) -> ExtensionError:
@@ -210,6 +232,7 @@ def _normalize(
     _module_page(module)
     if not isinstance(info.code, str) or not isinstance(info.tags, Mapping):
         raise _source_error(module, __('expected source text and a tag mapping'))
+
     tags: dict[str, SourceTag] = {}
     for name, tag in info.tags.items():
         if (
@@ -234,6 +257,7 @@ def _normalize(
         if type(tag) is not tuple or type(kind) is not str:
             tag = cast('SourceTag', (_plain_string(kind), start, end))
         tags[_plain_string(name)] = tag
+
     if info.lexer is not None and (not isinstance(info.lexer, str) or not info.lexer):
         raise _source_error(module, __('expected a nonempty lexer name'))
     filename = None if info.filename is None else (srcdir / info.filename).resolve()
@@ -246,14 +270,9 @@ def _acquire(app: Sphinx, module: str) -> _Snapshot | None:
     state = _state(app.env)
     if module in state.fresh:
         return state.sources[module]
+
     info = app.events.emit_firstresult('viewcode-find-source-info', module)
-    definitions = None
-    if info is not None:
-        if not isinstance(info, SourceInfo):
-            raise _source_error(
-                module, __('expected SourceInfo from viewcode-find-source-info')
-            )
-    else:
+    if info is None:
         legacy = app.events.emit_firstresult('viewcode-find-source', module)
         if legacy is not None:
             if not isinstance(legacy, tuple) or len(legacy) != 2:
@@ -261,47 +280,76 @@ def _acquire(app: Sphinx, module: str) -> _Snapshot | None:
                     module, __('expected (code, tags) from viewcode-find-source')
                 )
             info = SourceInfo(*legacy)
-        else:
-            try:
-                filename, code = ModuleAnalyzer.get_module_source(module)
-                if code is None:
-                    if filename is None:
-                        state.sources[module] = None
-                        state.fresh.add(module)
-                        return None
-                    with tokenize.open(filename) as stream:
-                        code = stream.read()
-                previous = state.sources.get(module)
-                definitions = _source_definitions(
-                    module,
-                    code,
-                    filename,
-                    previous=previous.definitions
-                    if previous is not None and previous.code == code
-                    else None,
-                )
-                tags = {
-                    name: occurrences[-1]
-                    for name, occurrences in definitions.occurrences.items()
-                }
-                loader = getattr(sys.modules.get(module), '__loader__', None)
-                dependency = (
-                    loader.archive if isinstance(loader, zipimporter) else filename
-                )
-                info = SourceInfo(code, tags, dependency)
-            except Exception:
-                logger.debug(
-                    'viewcode could not analyze %s: %s',
-                    module,
-                    traceback.format_exc().rstrip(),
-                )
-                state.fresh.add(module)
-                state.sources[module] = None
-                return None
-    snapshot = _normalize(app.srcdir, module, info, definitions=definitions)
+    elif not isinstance(info, SourceInfo):
+        raise _source_error(
+            module, __('expected SourceInfo from viewcode-find-source-info')
+        )
+
+    if info is None:
+        snapshot = _analyze_module(app.srcdir, module, state.sources.get(module))
+    else:
+        snapshot = _normalize(app.srcdir, module, info)
+
     state.sources[module] = snapshot
     state.fresh.add(module)
     return snapshot
+
+
+def _analyze_module(
+    srcdir: Path, module: str, previous: _Snapshot | None
+) -> _Snapshot | None:
+    """Read Python source when no provider supplies a snapshot."""
+    try:
+        filename, code = ModuleAnalyzer.get_module_source(module)
+        if code is None:
+            if filename is None:
+                return None
+            with tokenize.open(filename) as stream:
+                code = stream.read()
+
+        index = None
+        if previous is not None and previous.code == code:
+            index = previous.definitions
+        definitions = _source_definitions(module, code, filename, previous=index)
+        tags = {
+            name: occurrences[-1]
+            for name, occurrences in definitions.occurrences.items()
+        }
+        loader = getattr(sys.modules.get(module), '__loader__', None)
+        dependency = loader.archive if isinstance(loader, zipimporter) else filename
+        info = SourceInfo(code, tags, dependency)
+    except Exception:
+        logger.debug(
+            'viewcode could not analyze %s: %s', module, traceback.format_exc().rstrip()
+        )
+        return None
+
+    return _normalize(srcdir, module, info, definitions=definitions)
+
+
+def _unwrap(value: object, modname: str, attribute: str) -> object | None:
+    """Follow explicit wrapper metadata, stopping at classes or cycles."""
+    # Retain each object so a descriptor cannot recycle an earlier object's ID.
+    seen: dict[int, object] = {}
+    limit = sys.getrecursionlimit()
+    while not inspect.isclass(value):
+        if id(value) in seen or len(seen) >= limit:
+            logger.verbose(
+                'viewcode found a wrapper cycle or exceeded its limit in %s.%s',
+                modname,
+                attribute,
+            )
+            return None
+        if isinstance(value, partial):
+            wrapped = value.func
+        elif inspect.getattr_static(value, '__wrapped__', _MISSING) is not _MISSING:
+            # Read real wrapper descriptors once, without fabricating attributes.
+            wrapped = safe_getattr(value, '__wrapped__')
+        else:
+            break
+        seen[id(value)] = value
+        value = wrapped
+    return value
 
 
 def _runtime_location(
@@ -322,6 +370,7 @@ def _runtime_location(
                 raise ImportError(__('viewcode failed to import %r') % modname) from exc
         else:
             return None
+
         for attr in [*parts[i:], *attribute.split('.')]:
             if isinstance(value, ModuleType):
                 filename = getattr(value, '__file__', None)
@@ -335,6 +384,7 @@ def _runtime_location(
                 value = getattr(value, attr)  # Preserve lazy module exports.
             else:
                 value = inspect.getattr_static(value, attr)
+
         accessor: _Accessor | None = None
         if isinstance(value, property):
             for role, function in [
@@ -355,28 +405,15 @@ def _runtime_location(
             value = value.__func__
         if inspect.ismethod(value):
             value = value.__func__
-        seen: dict[int, Any] = {}
-        limit = sys.getrecursionlimit()
-        while not inspect.isclass(value):
-            if id(value) in seen or len(seen) >= limit:
-                logger.verbose(
-                    'viewcode found a wrapper cycle or exceeded its limit in %s.%s',
-                    modname,
-                    attribute,
-                )
-                return None
-            if isinstance(value, partial):
-                wrapped = value.func
-            elif inspect.getattr_static(value, '__wrapped__', _MISSING) is not _MISSING:
-                # Read real wrapper descriptors once, without fabricating attributes.
-                wrapped = safe_getattr(value, '__wrapped__')
-            else:
-                break
-            seen[id(value)] = value
-            value = wrapped
+
+        value = _unwrap(value, modname, attribute)
+        if value is None:
+            return None
+
         module = getattr(value, '__module__', None)
         if not isinstance(module, str) or not module:
             return None
+
         # Named exports such as special forms and sentinels retain source tags.
         fullname = getattr(value, '__qualname__', None)
         if (
@@ -386,6 +423,7 @@ def _runtime_location(
             fullname = attribute
         if not isinstance(fullname, str) or not fullname:
             return None
+
         kind: Literal['class', 'def'] | None = None
         first_line = None
         if inspect.isclass(value):
@@ -401,10 +439,10 @@ def _runtime_location(
         return _Resolved(
             _plain_string(module),
             _plain_string(fullname),
-            first_line,
-            accessor,
-            tuple(sorted(dependencies)),
-            kind,
+            first_line=first_line,
+            accessor=accessor,
+            dependencies=tuple(sorted(dependencies)),
+            kind=kind,
             provider_alias=attribute if attribute != fullname else None,
         )
     except AttributeError:
@@ -421,46 +459,52 @@ def _resolve(app: Sphinx, request: _Request) -> _Resolved | None:
     state = _state(app.env)
     if key in state.fresh_bindings:
         return state.bindings[key]
-    result: _Resolved | None
+
+    binding: _Resolved | None
     if request.explicit or not app.config.viewcode_follow_imported_members:
-        result = _Resolved(request.module, request.fullname)
+        binding = _Resolved(request.module, request.fullname)
     else:
-        location = app.events.emit_firstresult(
-            'viewcode-resolve-source', request.module, request.fullname
-        )
-        if location is not None:
-            if (
-                not isinstance(location, SourceLocation)
-                or not isinstance(location.module, str)
-                or not isinstance(location.fullname, str)
-                or not location.fullname
-            ):
-                raise ExtensionError(
-                    __('viewcode-resolve-source must return SourceLocation or None')
-                )
-            result = _Resolved(
-                _plain_string(location.module), _plain_string(location.fullname)
-            )
-        else:
-            module = app.events.emit_firstresult(
-                'viewcode-follow-imported', request.module, request.fullname
-            )
-            if module is not None and not isinstance(module, str):
-                raise ExtensionError(
-                    __('viewcode-follow-imported must return a module name or None')
-                )
-            result = (
-                _Resolved(_plain_string(module), request.fullname)
-                if module
-                else _runtime_location(
-                    request.module, request.fullname or '', run.paths
-                )
-            )
-    if result is not None:
-        _module_page(result.module)
-    state.bindings[key] = result
+        binding = _resolve_imported(app, request, run.paths)
+
+    if binding is not None:
+        _module_page(binding.module)
+    state.bindings[key] = binding
     state.fresh_bindings.add(key)
-    return result
+    return binding
+
+
+def _resolve_imported(
+    app: Sphinx, request: _Request, paths: dict[str, Path]
+) -> _Resolved | None:
+    """Let providers identify the implementation before inspecting live objects."""
+    location = app.events.emit_firstresult(
+        'viewcode-resolve-source', request.module, request.fullname
+    )
+    if location is not None:
+        if (
+            not isinstance(location, SourceLocation)
+            or not isinstance(location.module, str)
+            or not isinstance(location.fullname, str)
+            or not location.fullname
+        ):
+            raise ExtensionError(
+                __('viewcode-resolve-source must return SourceLocation or None')
+            )
+        return _Resolved(
+            _plain_string(location.module), _plain_string(location.fullname)
+        )
+
+    module = app.events.emit_firstresult(
+        'viewcode-follow-imported', request.module, request.fullname
+    )
+    if module is not None and not isinstance(module, str):
+        raise ExtensionError(
+            __('viewcode-follow-imported must return a module name or None')
+        )
+    if module:
+        return _Resolved(_plain_string(module), request.fullname)
+
+    return _runtime_location(request.module, request.fullname or '', paths)
 
 
 class viewcode_anchor(Element):
@@ -474,10 +518,12 @@ def make_source_link(
     *,
     target_id: str | None = None,
 ) -> Element:
-    """Request source output and return a node for the current document.
+    """Return a pending source link for the current document.
 
-    Call while reading that document. ``fullname=None`` requests an entire
-    module. ``target_id`` is an existing documentation ID, not a Python name.
+    Insert the node into that document before :event:`doctree-read` finishes.
+    Discarding the node leaves no request. Pass ``fullname=None`` to request
+    the entire module, including modules without object tags. For object
+    links, ``target_id`` identifies an existing documentation target.
     Provide source through either source event to avoid importing the module.
     """
     _module_page(modname)
@@ -523,9 +569,31 @@ def _visible(tags: Tags, conditions: tuple[str, ...]) -> bool:
     return True
 
 
+def doctree_read(app: Sphinx, doctree: Node) -> None:
+    for objnode in doctree.findall(addnodes.desc):
+        if objnode.get('domain') != 'py':
+            continue
+        signatures = [
+            node for node in objnode if isinstance(node, addnodes.desc_signature)
+        ]
+        fallback_target_id = next(
+            (node['ids'][0] for node in signatures if node.get('ids')), None
+        )
+
+        names: set[tuple[str, str]] = set()
+        for node in signatures:
+            module, name = node.get('module'), node.get('fullname')
+            if not module or not name or (module, name) in names:
+                continue
+            names.add((module, name))
+            target_id = node['ids'][0] if node.get('ids') else fallback_target_id
+            node += _pending_link(app, _Request(module, name, target_id))
+
+
 class _CollectSourceLinks(SphinxTransform):
     """Collect attached links after all doctree-read handlers have run."""
 
+    # DoctreeReadEvent (880) lets extensions attach or discard pending nodes.
     default_priority = 881
 
     def apply(self, **kwargs: Any) -> None:
@@ -534,6 +602,7 @@ class _CollectSourceLinks(SphinxTransform):
             request: _Request | None = node.get('request')
             if request is None:
                 continue
+
             docname = node['refdoc']
             target = (
                 self.document.ids.get(request.target_id) if request.target_id else None
@@ -547,49 +616,33 @@ class _CollectSourceLinks(SphinxTransform):
                     subtype='target',
                 )
                 request = request._replace(target_id=None)
+
             request = request._replace(
                 conditions=_conditions(node),
                 target_conditions=_conditions(target) if target is not None else (),
             )
             node['request'] = request
             _state(env).requests.setdefault(docname, set()).add(request)
-            source = _resolve(env._app, request)
-            if source is not None:
-                snapshot = _acquire(env._app, source.module)
-                _dependencies(env._app, docname, source, snapshot)
+
+            binding = _resolve(env._app, request)
+            if binding is not None:
+                snapshot = _acquire(env._app, binding.module)
+                _note_dependencies(env, docname, binding, snapshot)
 
 
-def _dependencies(
-    app: Sphinx, docname: str, source: _Resolved, snapshot: _Snapshot | None
+def _note_dependencies(
+    env: BuildEnvironment, docname: str, binding: _Resolved, snapshot: _Snapshot | None
 ) -> None:
-    dependencies = app.env.dependencies.setdefault(docname, set())
-    for filename in source.dependencies:
+    dependencies = env.dependencies.setdefault(docname, set())
+    for filename in binding.dependencies:
         if filename not in dependencies:
-            app.env.note_dependency(filename, docname=docname)
+            env.note_dependency(filename, docname=docname)
     if (
         snapshot is not None
         and snapshot.filename is not None
         and snapshot.filename not in dependencies
     ):
-        app.env.note_dependency(snapshot.filename, docname=docname)
-
-
-def doctree_read(app: Sphinx, doctree: Node) -> None:
-    for objnode in doctree.findall(addnodes.desc):
-        if objnode.get('domain') != 'py':
-            continue
-        signatures = [
-            node for node in objnode if isinstance(node, addnodes.desc_signature)
-        ]
-        target = next((node['ids'][0] for node in signatures if node.get('ids')), None)
-        names: set[tuple[str, str]] = set()
-        for node in signatures:
-            module, name = node.get('module'), node.get('fullname')
-            if not module or not name or (module, name) in names:
-                continue
-            names.add((module, name))
-            target_id = node['ids'][0] if node.get('ids') else target
-            node += _pending_link(app, _Request(module, name, target_id))
+        env.note_dependency(snapshot.filename, docname=docname)
 
 
 def env_get_outdated(
@@ -617,6 +670,7 @@ def env_before_read_docs(
     scheduled = set(docnames)
     outdated: set[str] = set()
     changed_sources: dict[str, bool] = {}
+
     for docname, requests in state.requests.items():
         if requests:
             run.previous_owners.add(docname)
@@ -624,19 +678,20 @@ def env_before_read_docs(
             run.pending_rereads.add(docname)
             continue
         for request in requests:
-            source = _resolve(app, request)
-            if source != previous_bindings.get(request.source_key):
+            binding = _resolve(app, request)
+            if binding != previous_bindings.get(request.source_key):
                 outdated.add(docname)
-            if source is not None:
-                if source.module not in changed_sources:
-                    snapshot = _acquire(app, source.module)
-                    changed_sources[source.module] = snapshot != previous.get(
-                        source.module
-                    )
-                snapshot = state.sources[source.module]
-                _dependencies(app, docname, source, snapshot)
-                if changed_sources[source.module]:
-                    outdated.add(docname)
+            if binding is None:
+                continue
+
+            module = binding.module
+            if module not in changed_sources:
+                snapshot = _acquire(app, module)
+                changed_sources[module] = snapshot != previous.get(module)
+            _note_dependencies(env, docname, binding, state.sources[module])
+            if changed_sources[module]:
+                outdated.add(docname)
+
     run.pending_rereads.update(outdated)
     docnames.extend(sorted(outdated))
 
@@ -653,6 +708,7 @@ def env_merge_info(
     state, incoming = _state(env), _state(other)
     modules: set[str] = set()
     keys: set[_SourceKey] = set()
+
     for docname in docnames:
         requests = incoming.requests.get(docname)
         if not requests:
@@ -660,9 +716,10 @@ def env_merge_info(
             continue
         state.requests[docname] = set(requests)
         keys.update(request.source_key for request in requests)
+
     for key in keys:
-        # Only requests read by this batch may contribute current bindings;
-        # the worker can also contain inherited results from earlier batches.
+        # Use only bindings for this batch's requests. A worker can also
+        # inherit results merged from earlier batches.
         assert key in incoming.fresh_bindings
         binding = incoming.bindings[key]
         if key in state.fresh_bindings and state.bindings[key] != binding:
@@ -672,36 +729,38 @@ def env_merge_info(
         state.fresh_bindings.add(key)
         if binding is not None:
             modules.add(binding.module)
+
     for module in modules & incoming.fresh:
-        source = incoming.sources[module]
+        snapshot = incoming.sources[module]
         if module not in state.fresh or state.sources[module] is None:
-            state.sources[module] = source
-        elif source is not None and source != state.sources[module]:
+            state.sources[module] = snapshot
+        elif snapshot is not None and snapshot != state.sources[module]:
             # Report after all workers have joined, rather than raising from
             # a parallel task's result callback during process cleanup.
             run.conflicts.add(module)
         state.fresh.add(module)
 
 
-def _select_definition(
-    source: _Resolved, snapshot: _Snapshot
-) -> tuple[str, SourceTag] | None:
-    name = source.fullname
+def _select_definition(binding: _Resolved, snapshot: _Snapshot) -> _Definition | None:
+    name = binding.fullname
     if name is None:
         return None
     tag: SourceTag | None
     if snapshot.definitions is not None:
         tag = snapshot.definitions.find(
             name,
-            first_line=source.first_line,
-            accessor=source.accessor,
-            kind=source.kind,
+            first_line=binding.first_line,
+            accessor=binding.accessor,
+            kind=binding.kind,
         )
     else:
         # Providers can key a definition by its documented alias even when
         # Python identifies the implementation under a different name.
-        if source.provider_alias is not None and source.provider_alias in snapshot.tags:
-            name = source.provider_alias
+        if (
+            binding.provider_alias is not None
+            and binding.provider_alias in snapshot.tags
+        ):
+            name = binding.provider_alias
         tag = snapshot.tags.get(name)
     return (name, tag) if tag is not None else None
 
@@ -716,14 +775,17 @@ def _source_line_count(code: str) -> int:
 def _validated_ranges(
     module: str, code: str, tags: Mapping[str, SourceTag]
 ) -> dict[str, SourceTag]:
-    """Accept selected render intervals in source order without changing metadata."""
+    """Clip selected ranges to the file and order enclosing blocks before children."""
     line_count = _source_line_count(code)
     ranges: dict[str, SourceTag] = {}
     stack: list[int] = []
-    for name, tag in sorted(
-        tags.items(),
-        key=lambda item: (item[1][1], -min(item[1][2], line_count), item[0]),
-    ):
+
+    def source_order(item: _Definition) -> tuple[int, int, str]:
+        name, (_, start, end) = item
+        # The renderer opens blocks sharing a start line in this order.
+        return start, -min(end, line_count), name
+
+    for name, tag in sorted(tags.items(), key=source_order):
         kind, start, end = tag
         if not 1 <= start <= min(end, line_count):
             raise _source_error(
@@ -762,9 +824,10 @@ def _refresh_cancelled_reads(app: Sphinx, state: _State, run: _Run) -> None:
     # Its saved doctree still owns the original requests.
     for docname in sorted(run.pending_rereads):
         for request in state.requests.get(docname, ()):
-            source = _resolve(app, request)
-            if source is not None:
-                _dependencies(app, docname, source, _acquire(app, source.module))
+            binding = _resolve(app, request)
+            if binding is not None:
+                snapshot = _acquire(app, binding.module)
+                _note_dependencies(app.env, docname, binding, snapshot)
 
 
 def _prune_state(state: _State) -> None:
@@ -778,7 +841,7 @@ def _prune_state(state: _State) -> None:
     state.bindings = {key: state.bindings[key] for key in keys}
     state.fresh_bindings = keys
     modules = {
-        source.module for source in state.bindings.values() if source is not None
+        binding.module for binding in state.bindings.values() if binding is not None
     }
     assert modules <= state.fresh
     state.sources = {module: state.sources[module] for module in modules}
@@ -788,28 +851,29 @@ def _prune_state(state: _State) -> None:
 def _build_publication_plan(state: _State, tags: Tags) -> _PublicationPlan:
     """Select visible definitions, their fragments and one backlink per occurrence."""
     pages: dict[str, _Page] = {}
-    links: dict[tuple[str, _Request], tuple[str, str]] = {}
-    occurrences: dict[str, dict[tuple[str, SourceTag], list[tuple[str, _Request]]]] = {}
+    links: dict[_Reference, tuple[str, str]] = {}
+    occurrences: dict[str, dict[_Definition, list[_Reference]]] = {}
+
     for docname, requests in state.requests.items():
         for request in requests:
-            source = state.bindings[request.source_key]
-            if source is None or not _visible(tags, request.conditions):
+            binding = state.bindings[request.source_key]
+            if binding is None or not _visible(tags, request.conditions):
                 continue
-            snapshot = state.sources[source.module]
+            snapshot = state.sources[binding.module]
             if snapshot is None:
                 continue
-            if source.fullname is None:
-                pages.setdefault(source.module, _Page(snapshot))
-                links[docname, request] = _module_page(source.module), ''
-            elif (definition := _select_definition(source, snapshot)) is not None:
-                occurrences.setdefault(source.module, {}).setdefault(
-                    definition, []
-                ).append((docname, request))
+            if binding.fullname is None:
+                pages.setdefault(binding.module, _Page(snapshot))
+                links[docname, request] = _module_page(binding.module), ''
+            elif (definition := _select_definition(binding, snapshot)) is not None:
+                by_definition = occurrences.setdefault(binding.module, {})
+                by_definition.setdefault(definition, []).append((docname, request))
 
     for module, definitions in sorted(occurrences.items()):
         snapshot = state.sources[module]
         assert snapshot is not None
         page = pages.setdefault(module, _Page(snapshot))
+        # Generated fragments must not take the ID of an unpublished definition.
         reserved = set(snapshot.tags)
         for (name, tag), references in sorted(definitions.items()):
             if snapshot.tags.get(name) == tag:
@@ -823,6 +887,7 @@ def _build_publication_plan(state: _State, tags: Tags) -> _PublicationPlan:
                     serial += 1
             reserved.add(anchor)
             page.tags[anchor] = tag
+
             targets = [
                 (doc, request.target_id)
                 for doc, request in references
@@ -833,6 +898,7 @@ def _build_publication_plan(state: _State, tags: Tags) -> _PublicationPlan:
                 page.backlinks[anchor] = min(targets)
             for docname, request in references:
                 links[docname, request] = _module_page(module), anchor
+
     for module in sorted(pages):
         page = pages[module]
         if page.tags:
@@ -851,20 +917,22 @@ def env_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
     _check_conflicts(run)
     _refresh_cancelled_reads(app, state, run)
     _prune_state(state)
+
     if is_supported_builder(env._builder_cls, app.config.viewcode_enable_epub):
         plan = _build_publication_plan(state, app.tags)
     else:
         plan = _PublicationPlan({}, {})
     run.plan = plan
+
     writes = run.pending_rereads.copy()
+    # Even when EPUB source pages are disabled, old links may need removal.
     if isinstance(app.builder, StandaloneHTMLBuilder) and is_supported_builder(
-        env._builder_cls, True
+        env._builder_cls, viewcode_enable_epub=True
     ):
         if plan.pages:
             planned = {_module_page(name) for name in plan.pages}
             _check_output_paths(app.builder, planned | {_OVERVIEW_PAGE})
-        # Disabling viewcode in EPUB still needs to remove previously written links.
-        writes.update(_changed_links(app, app.builder, run, plan))
+        writes.update(_schedule_link_writes(app, app.builder, run, plan))
     return sorted(writes)
 
 
@@ -901,12 +969,13 @@ def _link_signatures(
     }
 
 
-def _changed_links(
+def _schedule_link_writes(
     app: Sphinx,
     builder: StandaloneHTMLBuilder,
     run: _Run,
     plan: _PublicationPlan,
 ) -> set[str]:
+    """Mark changed documents pending on disk and return them for writing."""
     # The environment is shared across outputs and saved before writing. Its
     # current requests cannot tell us which links each output still contains.
     current = _link_signatures(builder, plan)
@@ -925,14 +994,14 @@ def _changed_links(
         )
     }
     if changed or previous != current:
-        # A partial write can leave either version on disk. Keep these owners
-        # dirty until collection and the entire build succeed.
+        # A partial write can leave either version on disk. An empty signature
+        # marks an owner awaiting confirmation in build_finished().
         try:
             _write_json(path, current | dict.fromkeys(changed, ''))
         except OSError as exc:
             msg = __('Cannot update viewcode link record %s before writing output: %s')
             raise ExtensionError(msg % (path, exc)) from exc
-        run.link_signatures = current
+        run.pending_link_signatures = current
     return changed
 
 
@@ -966,10 +1035,13 @@ def _read_links(path: Path) -> dict[str, str] | None:
 
 
 def get_source_pages(app: Sphinx) -> dict[str, str]:
-    """Return published modules and logical page names after finalization.
+    """Return the module names and logical pages planned for this build.
 
-    Call from ``write-started`` or a later event. The returned dictionary is
-    independent of viewcode's state and is ordered by module name.
+    Call from :event:`write-started` or a later event. The returned dictionary
+    is ordered by module name and independent of viewcode's state. Files need
+    not yet exist. Unsupported builders return an empty dictionary.
+
+    :raises sphinx.errors.ExtensionError: If called before finalization.
     """
     run = _run(app)
     if run.plan is None:
@@ -996,20 +1068,16 @@ class ViewcodeAnchorTransform(SphinxPostTransform):
         for node in list(self.document.findall(viewcode_anchor)):
             request = node.get('request')
             link = links.get((node['refdoc'], request)) if request is not None else None
-            if link is not None:
-                page, fragment = link
-                inline = nodes.inline('', _('[source]'), classes=['viewcode-link'])
-                node.replace_self(
-                    make_refnode(
-                        self.env._app.builder,
-                        node['refdoc'],
-                        page,
-                        quote(fragment),
-                        inline,
-                    )
-                )
-            else:
+            if link is None:
                 node.parent.remove(node)
+                continue
+
+            page, fragment = link
+            inline = nodes.inline('', _('[source]'), classes=['viewcode-link'])
+            refnode = make_refnode(
+                self.env._app.builder, node['refdoc'], page, quote(fragment), inline
+            )
+            node.replace_self(refnode)
 
 
 def _highlight_cache_dir(app: Sphinx) -> Path | None:
@@ -1127,11 +1195,13 @@ def _decorate_source(app: Sphinx, module: str, page: _Page, highlighted: str) ->
             )
             % (type(builder.highlighter).__qualname__, module)
         )
+
     openings: dict[int, list[str]] = {}
     closings: dict[int, int] = {}
     for name, (_kind, start, end) in page.tags.items():
         openings.setdefault(start, []).append(name)
         closings[end] = closings.get(end, 0) + 1
+
     pagename = _module_page(module)
     uris: dict[str, str] = {}
     for line in range(1, len(lines) + 1):
@@ -1151,12 +1221,13 @@ def _decorate_source(app: Sphinx, module: str, page: _Page, highlighted: str) ->
                     f'{_("[docs]")}</a>\n'
                 )
         lines[line - 1] = prefix + lines[line - 1] + '</div>\n' * closings.get(line, 0)
+
     return '\n'.join([before + opening, *lines, closing + after.rstrip('\n')])
 
 
-def _module_index(app: Sphinx, modules: Set[str]) -> str:
+def _module_index(app: Sphinx, modules: Mapping[str, str]) -> str:
     children: dict[str, list[str]] = {'': []}
-    for name in sorted(modules):
+    for name in modules:
         parent = name.rpartition('.')[0]
         while parent and parent not in modules:
             parent = parent.rpartition('.')[0]
@@ -1165,7 +1236,7 @@ def _module_index(app: Sphinx, modules: Set[str]) -> str:
     def render(parent: str) -> str:
         result = ['<ul>']
         for name in children.get(parent, []):
-            uri = app.builder.get_relative_uri(_OVERVIEW_PAGE, _module_page(name))
+            uri = app.builder.get_relative_uri(_OVERVIEW_PAGE, modules[name])
             result.append(
                 f'<li><a href="{html.escape(uri, quote=True)}">{html.escape(name)}</a>'
             )
@@ -1183,6 +1254,7 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
     run = _run(app)
     plan = run.plan
     assert plan is not None
+
     for module, pagename in status_iterator(
         modules.items(),
         __('highlighting module code... '),
@@ -1205,23 +1277,24 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
             'title': _('Module code'),
         })
         parents.reverse()
+
+        page = plan.pages[module]
+        title = html.escape(module)
+        highlighted = _highlight_source(app, page.snapshot)
+        body = _('<h1>Source code for %s</h1>') % title
+        body += _decorate_source(app, module, page, highlighted)
         yield (
             pagename,
             {
                 'parents': parents,
                 'html_exclusive_page': True,
                 'epub_current_build_only': True,
-                'title': html.escape(module),
-                'body': _('<h1>Source code for %s</h1>') % html.escape(module)
-                + _decorate_source(
-                    app,
-                    module,
-                    plan.pages[module],
-                    _highlight_source(app, plan.pages[module].snapshot),
-                ),
+                'title': title,
+                'body': body,
             },
             'page.html',
         )
+
     if modules:
         yield (
             _OVERVIEW_PAGE,
@@ -1230,38 +1303,49 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
                 'html_exclusive_page': True,
                 'epub_current_build_only': True,
                 'body': _('<h1>All modules for which code is available</h1>')
-                + _module_index(app, set(modules)),
+                + _module_index(app, modules),
             },
             'page.html',
         )
 
+    # Only a fully consumed collector can confirm pending writes.
     run.collected = True
+
+
+def _can_confirm_writes(app: Sphinx) -> bool:
+    if app.builder._write_failed:
+        return False
+    if not app._warncount:
+        return True
+
+    from sphinx.builders.dirhtml import DirectoryHTMLBuilder
+    from sphinx.builders.epub3 import Epub3Builder
+    from sphinx.builders.html import StandaloneHTMLBuilder
+
+    # Other writers may report a failed write only through a warning.
+    # Sphinx sets the exit status for -W after build-finished.
+    return not app._fail_on_warnings and type(app.builder) in {
+        StandaloneHTMLBuilder,
+        DirectoryHTMLBuilder,
+        Epub3Builder,
+    }
 
 
 def build_finished(app: Sphinx, exception: Exception | None) -> None:
     run = _run(app)
     if exception is not None or app.statuscode or not run.collected:
         return
-    if app.builder._write_failed:
+    if not _can_confirm_writes(app):
         return
-    if app._warncount:
-        from sphinx.builders.dirhtml import DirectoryHTMLBuilder
-        from sphinx.builders.epub3 import Epub3Builder
-        from sphinx.builders.html import StandaloneHTMLBuilder
 
-        # Other writers may report a failed write only through a warning.
-        # Sphinx sets the exit status for -W after build-finished.
-        if app._fail_on_warnings or type(app.builder) not in {
-            StandaloneHTMLBuilder,
-            DirectoryHTMLBuilder,
-            Epub3Builder,
-        }:
-            return
-    elif is_supported_builder(app.env._builder_cls, app.config.viewcode_enable_epub):
+    if not app._warncount and is_supported_builder(
+        app.env._builder_cls, app.config.viewcode_enable_epub
+    ):
         _prune_highlights(app)
-    if run.link_signatures is not None:
+
+    if run.pending_link_signatures is not None:
         try:
-            _write_json(_links_path(app), run.link_signatures)
+            _write_json(_links_path(app), run.pending_link_signatures)
         except OSError:
             # The dirty record remains in place and forces a retry next build.
             logger.debug('viewcode could not confirm delivered links', exc_info=True)
