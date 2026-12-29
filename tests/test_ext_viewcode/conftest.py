@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
+import pygments
 import pytest
+
+from sphinx import highlighting
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,3 +30,11 @@ def merged_batches(app: SphinxTestApp) -> list[set[str]]:
         lambda _app, _env, docs, _other: batches.append(set(docs)),
     )
     return batches
+
+
+@pytest.fixture
+def highlight_spy(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    # Observe the engine without replacing the bridge methods under test.
+    spy = Mock(wraps=pygments.highlight)
+    monkeypatch.setattr(highlighting, 'highlight', spy)
+    return spy

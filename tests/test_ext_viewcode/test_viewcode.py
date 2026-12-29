@@ -9,8 +9,14 @@ import pygments
 import pytest
 
 from sphinx._cli.util.errors import strip_escape_sequences
+from sphinx.builders.html import StandaloneHTMLBuilder
 from sphinx.ext.viewcode import _html
 from sphinx.util.parallel import parallel_available
+
+from tests.test_ext_viewcode._support import (
+    _check_source_links,
+    _write_api,
+)
 
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
@@ -228,15 +234,49 @@ def test_unused_source_module(
         assert not merged_batches
 
 
+@pytest.mark.sphinx('html', freshenv=True)
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_no_index_and_line_number_update(app: SphinxTestApp) -> None:
+    _write_api(app, '.. autoclass:: rewrite_example.Widget\n   :no-index:\n')
+    app.build(force_all=True)
+    module = app.outdir / '_modules/rewrite_example/core.html'
+    assert 'viewcode-back' not in module.read_text()
+    assert 'core.html#Widget' in (app.outdir / 'zz-api.html').read_text()
+    app.config.viewcode_line_numbers = True
+    app.build(force_all=True)
+    assert 'class="linenos"' in module.read_text()
+    _check_source_links(app)
+
+
+@pytest.mark.sphinx('html', freshenv=True)
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_multiple_owners(app: SphinxTestApp) -> None:
+    assert isinstance(app.builder, StandaloneHTMLBuilder)
+    # Isolate source ownership from search's stale entries on document deletion.
+    app.builder.search = False
+    _write_api(app, '.. autoclass:: rewrite_example.core.Widget\n')
+    (app.srcdir / 'a-public.rst').write_text(
+        'Public\n======\n\n.. autoclass:: rewrite_example.Widget\n'
+    )
+    index = app.srcdir / 'index.rst'
+    index.write_text(index.read_text() + '\n   a-public\n')
+    app.build(force_all=True)
+    module = app.outdir / '_modules/rewrite_example/core.html'
+    assert '../../a-public.html#rewrite_example.Widget' in module.read_text()
+    (app.srcdir / 'a-public.rst').unlink()
+    index.write_text(index.read_text().replace('   a-public\n', ''))
+    app.build()
+    assert '../../zz-api.html#rewrite_example.core.Widget' in module.read_text()
+    _check_source_links(app)
+
+
 @pytest.mark.sphinx(
     'html',
     testroot='ext-viewcode',
     freshenv=True,
     verbosity=1,
 )
-def test_collect_pages_ignores_unused_modules(
-    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_collect_pages_ignores_unused_modules(app: SphinxTestApp) -> None:
     code = 'def function():\n    pass\n'
     tags = {'function': ('def', 1, 2)}
     entries = {
@@ -249,11 +289,6 @@ def test_collect_pages_ignores_unused_modules(
         'unavailable': False,
     }
     app.env._viewcode_modules = entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-    monkeypatch.setattr(
-        _html,
-        'should_generate_module_page',
-        lambda _app, _modname: True,
-    )
     app.status.seek(0)
     app.status.truncate()
 

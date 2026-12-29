@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from docutils import nodes
 from docutils.nodes import Element
@@ -172,7 +173,7 @@ class ViewcodeAnchorTransform(SphinxPostTransform):
                 self.env._app.builder,
                 node['refdoc'],
                 node['reftarget'],
-                node['refid'],
+                quote(node['refid']),
                 anchor,
             )
             node.replace_self(refnode)

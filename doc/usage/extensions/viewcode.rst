@@ -109,3 +109,12 @@ Configuration
    :param app: The Sphinx application object.
    :param modname: The name of the module that the attribute belongs to.
    :param attribute: The name of the member to follow.
+
+Syntax highlighting
+~~~~~~~~~~~~~~~~~~~
+
+Viewcode uses :confval:`highlight_options` for the requested lexer. To keep
+line numbers and links aligned with the file, source pages always disable
+``stripnl`` and ``stripall``. Ordinary code blocks keep their configured
+behavior. Custom highlighters must preserve the source lines inside the
+HTML ``<pre>`` element.

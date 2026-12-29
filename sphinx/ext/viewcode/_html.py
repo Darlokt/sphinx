@@ -2,179 +2,198 @@
 
 from __future__ import annotations
 
+import html
 import operator
-import posixpath
 from typing import TYPE_CHECKING, cast
+from urllib.parse import quote
 
-from sphinx.ext.viewcode._shared import OUTPUT_DIRNAME, is_supported_builder
+from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode._publication import _source_line_count, _validated_ranges
+from sphinx.ext.viewcode._shared import (
+    _OVERVIEW_PAGE,
+    _module_page,
+    _Page,
+    _Snapshot,
+    is_supported_builder,
+)
+from sphinx.highlighting import _highlight_source_html
 from sphinx.locale import _, __
-from sphinx.pycode import ModuleAnalyzer
 from sphinx.util.display import status_iterator
-from sphinx.util.osutil import _last_modified_time
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
     from typing import Any
 
     from sphinx.application import Sphinx
     from sphinx.builders.html import StandaloneHTMLBuilder
-    from sphinx.util._pathlib import _StrPath
 
 
-def get_module_filename(app: Sphinx, modname: str) -> _StrPath | None:
-    """Get module filename for *modname*."""
-    events = app.events
-    source_info = events.emit_firstresult('viewcode-find-source', modname)
-    if source_info:
-        return None
-    else:
-        try:
-            filename, _source = ModuleAnalyzer.get_module_source(modname)
-            return filename
-        except Exception:
-            return None
-
-
-def should_generate_module_page(app: Sphinx, modname: str) -> bool:
-    """Check generation of module page is needed."""
-    module_filename = get_module_filename(app, modname)
-    if module_filename is None:
-        # Always (re-)generate module page when module filename is not found.
-        return True
-
+def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
+    """Highlight the complete source before inserting page-specific links."""
+    language = snapshot.lexer or (
+        app.config.highlight_language
+        if app.config.highlight_language in {'default', 'none'}
+        else 'python'
+    )
     builder = cast('StandaloneHTMLBuilder', app.builder)
-    basename = modname.replace('.', '/') + builder.out_suffix
-    page_filename = app.outdir / '_modules' / basename
+    return _highlight_source_html(
+        builder.highlighter,
+        snapshot.code,
+        language,
+        opts=app.config.highlight_options.get(language, {}),
+        linenos=app.config.viewcode_line_numbers,
+    )
 
-    try:
-        if _last_modified_time(module_filename) <= _last_modified_time(page_filename):
-            # generation is not needed if the HTML page is newer than module file.
-            return False
-    except OSError:
-        pass
 
-    return True
+def _decorate_source(app: Sphinx, module: str, page: _Page, highlighted: str) -> str:
+    """Wrap selected ranges in source anchors and insert their backlinks."""
+    before, opening, rest = highlighted.partition('<pre>')
+    body, closing, after = rest.rpartition('</pre>')
+    lines = body.removesuffix('\n').split('\n')
+    if (
+        not opening
+        or not closing
+        or len(lines) != _source_line_count(page.snapshot.code)
+    ):
+        builder = cast('StandaloneHTMLBuilder', app.builder)
+        raise ExtensionError(
+            __(
+                'Viewcode highlighter %s for %r did not preserve source lines '
+                'in a preformatted block'
+            )
+            % (type(builder.highlighter).__qualname__, module)
+        )
+
+    openings: dict[int, list[str]] = {}
+    closings: dict[int, int] = {}
+    for name, (_kind, start, end) in page.tags.items():
+        openings.setdefault(start, []).append(name)
+        closings[end] = closings.get(end, 0) + 1
+
+    pagename = _module_page(module)
+    uris: dict[str, str] = {}
+    for line in range(1, len(lines) + 1):
+        prefix = ''
+        for name in openings.get(line, ()):
+            prefix += (
+                f'<div class="viewcode-block" id="{html.escape(name, quote=True)}">\n'
+            )
+            if name in page.backlinks:
+                docname, target = page.backlinks[name]
+                if docname not in uris:
+                    uris[docname] = app.builder.get_relative_uri(pagename, docname)
+                target = app.builder._document_fragment(docname, target)
+                uri = uris[docname] + '#' + quote(target)
+                prefix += (
+                    f'<a class="viewcode-back" href="{html.escape(uri, quote=True)}">'
+                    f'{_("[docs]")}</a>\n'
+                )
+        lines[line - 1] = prefix + lines[line - 1] + '</div>\n' * closings.get(line, 0)
+
+    return '\n'.join([before + opening, *lines, closing + after.rstrip('\n')])
+
+
+def _module_index(app: Sphinx, modules: Mapping[str, str]) -> str:
+    """Nest each module under its nearest published ancestor."""
+    children: dict[str, list[str]] = {'': []}
+    for name in modules:
+        parent = name.rpartition('.')[0]
+        while parent and parent not in modules:
+            parent = parent.rpartition('.')[0]
+        children.setdefault(parent, []).append(name)
+
+    def render(parent: str) -> str:
+        """Render the immediate children and their nested module lists."""
+        result = ['<ul>']
+        for name in children.get(parent, []):
+            uri = app.builder.get_relative_uri(_OVERVIEW_PAGE, modules[name])
+            result.append(
+                f'<li><a href="{html.escape(uri, quote=True)}">{html.escape(name)}</a>'
+            )
+            if name in children:
+                result.append(render(name))
+            result.append('</li>')
+        result.append('</ul>')
+        return ''.join(result)
+
+    return render('')
 
 
 def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """Yield the selected source pages and their overview in module name order."""
     env = app.env
     if not hasattr(env, '_viewcode_modules'):
         return
     if not is_supported_builder(env._builder_cls, env.config.viewcode_enable_epub):
         return
-    highlighter = app.builder.highlighter  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-    urito = app.builder.get_relative_uri
 
-    # Cached analyses without backlinks remain reusable, but need no output pages.
-    modules = {
-        modname: entry
-        for modname, entry in env._viewcode_modules.items()  # ty: ignore[unresolved-attribute]
-        if entry and entry[2]
-    }
-    modnames = set(modules)
+    entries = getattr(env, '_viewcode_modules', {})
+    pages: dict[str, _Page] = {}
+    for module, entry in sorted(entries.items()):
+        if not entry or not entry[2]:
+            continue
+        code, tags, used = entry
+        page = _Page(_Snapshot(code, tags, None, None))
+        page.tags = _validated_ranges(module, code, {name: tags[name] for name in used})
+        for name, targets in used.items():
+            target = min(
+                ((doc, anchor) for doc, anchor in targets if anchor is not None),
+                default=None,
+            )
+            if target is not None:
+                page.backlinks[name] = target
+        pages[module] = page
 
-    for modname, entry in status_iterator(
-        sorted(modules.items()),
+    modules = {module: _module_page(module) for module in pages}
+    for module, pagename in status_iterator(
+        modules.items(),
         __('highlighting module code... '),
         'blue',
         len(modules),
         app.config.verbosity,
         operator.itemgetter(0),
     ):
-        if not should_generate_module_page(app, modname):
-            continue
-
-        code, tags, used = entry
-        # construct a page name for the highlighted source
-        pagename = posixpath.join(OUTPUT_DIRNAME, modname.replace('.', '/'))
-        # highlight the source using the builder's highlighter
-        if env.config.highlight_language in {'default', 'none'}:
-            lexer = env.config.highlight_language
-        else:
-            lexer = 'python'
-        linenos = 'inline' * env.config.viewcode_line_numbers
-        highlighted = highlighter.highlight_block(code, lexer, linenos=linenos)
-        # split the code into lines
-        # Only physical newlines delimit highlighted source lines. Other
-        # separators can occur inside string literals and comments.
-        lines = highlighted.removesuffix('\n').split('\n')
-        # split off wrap markup from the first line of the actual code
-        before, after = lines[0].split('<pre>')
-        lines[0:1] = [before + '<pre>', after]
-        # nothing to do for the last line; it always starts with </pre> anyway
-        # now that we have code lines (starting at index 1), insert anchors for
-        # the collected tags (HACK: this only works if the tag boundaries are
-        # properly nested!)
-        max_index = len(lines) - 1
-        link_text = _('[docs]')
-        for name, targets in used.items():
-            _type, start, end = tags[name]
-            prefix = f'<div class="viewcode-block" id="{name}">\n'
-            # Select a real destination independently of reader merge order.
-            target = min(
-                ((doc, anchor) for doc, anchor in targets if anchor is not None),
-                default=None,
-            )
-            if target is not None:
-                docname, target_id = target
-                backlink = urito(pagename, docname) + '#' + target_id
-                prefix += (
-                    f'<a class="viewcode-back" href="{backlink}">{link_text}</a>\n'
-                )
-            lines[start] = prefix + lines[start]
-            lines[min(end, max_index)] += '</div>\n'
-
-        # try to find parents (for submodules)
         parents = []
-        parent = modname
-        while '.' in parent:
-            parent = parent.rsplit('.', 1)[0]
-            if parent in modnames:
+        parent = module.rpartition('.')[0]
+        while parent:
+            if parent in modules:
                 parents.append({
-                    'link': urito(
-                        pagename,
-                        posixpath.join(OUTPUT_DIRNAME, parent.replace('.', '/')),
-                    ),
-                    'title': parent,
+                    'link': app.builder.get_relative_uri(pagename, modules[parent]),
+                    'title': html.escape(parent),
                 })
+            parent = parent.rpartition('.')[0]
         parents.append({
-            'link': urito(pagename, posixpath.join(OUTPUT_DIRNAME, 'index')),
+            'link': app.builder.get_relative_uri(pagename, _OVERVIEW_PAGE),
             'title': _('Module code'),
         })
         parents.reverse()
-        # putting it all together
-        context = {
-            'parents': parents,
-            'title': modname,
-            'body': (_('<h1>Source code for %s</h1>') % modname + '\n'.join(lines)),
-        }
-        yield pagename, context, 'page.html'
 
-    if not modnames:
-        return
-
-    html = ['\n']
-    # the stack logic is needed for using nested lists for submodules
-    stack = ['']
-    for modname in sorted(modnames):
-        if modname.startswith(stack[-1]):
-            stack.append(modname + '.')
-            html.append('<ul>')
-        else:
-            stack.pop()
-            while not modname.startswith(stack[-1]):
-                stack.pop()
-                html.append('</ul>')
-            stack.append(modname + '.')
-        relative_uri = urito(
-            posixpath.join(OUTPUT_DIRNAME, 'index'),
-            posixpath.join(OUTPUT_DIRNAME, modname.replace('.', '/')),
+        page = pages[module]
+        title = html.escape(module)
+        highlighted = _highlight_source(app, page.snapshot)
+        body = _('<h1>Source code for %s</h1>') % title
+        body += _decorate_source(app, module, page, highlighted)
+        yield (
+            pagename,
+            {
+                'parents': parents,
+                'html_exclusive_page': True,
+                'epub_current_build_only': True,
+                'title': title,
+                'body': body,
+            },
+            'page.html',
         )
-        html.append(f'<li><a href="{relative_uri}">{modname}</a></li>\n')
-    html.append('</ul>' * (len(stack) - 1))
-    context = {
-        'title': _('Overview: module code'),
-        'body': (_('<h1>All modules for which code is available</h1>') + ''.join(html)),
-    }
 
-    yield posixpath.join(OUTPUT_DIRNAME, 'index'), context, 'page.html'
+    if modules:
+        yield (
+            _OVERVIEW_PAGE,
+            {
+                'title': _('Overview: module code'),
+                'html_exclusive_page': True,
+                'epub_current_build_only': True,
+                'body': _('<h1>All modules for which code is available</h1>')
+                + _module_index(app, modules),
+            },
+            'page.html',
+        )

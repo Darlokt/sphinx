@@ -51,6 +51,10 @@ Bugs fixed
 
 * pycode: Avoid accumulating duplicate property accessors on repeated parses.
 
+* viewcode: Escape virtual module names in page titles and breadcrumbs.
+* #13303: viewcode: Apply ``highlight_options`` to source pages while
+  preserving source line positions.
+
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade
 * #14822: LaTeX: duplicate destination warnings for wrapped long

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -58,6 +58,15 @@ def _module_page(module: str) -> str:
 def _source_error(module: str, detail: str) -> ExtensionError:
     """Identify the module whose source data failed validation."""
     return ExtensionError(__('Invalid viewcode source for %r: %s') % (module, detail))
+
+
+@dataclass
+class _Page:
+    """Selected source ranges and documentation targets for one module page."""
+
+    snapshot: _Snapshot
+    tags: dict[str, SourceTag] = field(default_factory=dict)
+    backlinks: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 def is_supported_builder(builder: type[Builder], viewcode_enable_epub: bool) -> bool:

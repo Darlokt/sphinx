@@ -3,15 +3,76 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from sphinx.ext.viewcode import _html, _shared
+
+from tests.test_ext_viewcode._support import (
+    _ViewcodeHTML,
+)
+
 if TYPE_CHECKING:
+    from sphinx.application import Sphinx
     from sphinx.testing.util import SphinxTestApp
 
 
 pytestmark = pytest.mark.sphinx(testroot='ext-viewcode-rewrite')
+
+
+def test_viewcode_decorates_backlinks_with_builder_uris() -> None:
+    version = 0
+
+    def relative_uri(source: str, destination: str) -> str:
+        assert source == '_modules/virtual'
+        return f'../{destination}.html?version={version}&custom=true'
+
+    app = cast(
+        'Sphinx',
+        SimpleNamespace(
+            builder=SimpleNamespace(
+                get_relative_uri=relative_uri,
+                _document_fragment=lambda docname, target: target,
+            )
+        ),
+    )
+    tags: dict[str, _shared.SourceTag] = {
+        'first<&"': ('def', 1, 1),
+        'second': ('def', 2, 2),
+        'third': ('def', 3, 3),
+        'unlinked': ('def', 4, 4),
+    }
+    page = _shared._Page(
+        _shared._Snapshot('line\n' * 4, tags, None, None),
+        tags,
+        {
+            'first<&"': ('api', 'target one<&"'),
+            'second': ('api', 'second'),
+            'third': ('guide/usage', 'third'),
+        },
+    )
+    for version in (1, 2):
+        body = _html._decorate_source(
+            app, 'virtual', page, '<div><pre>line\nline\nline\nline\n</pre></div>'
+        )
+        parser = _ViewcodeHTML()
+        parser.feed(body)
+        assert parser.ids == set(tags)
+        assert parser.links == [
+            (
+                f'../api.html?version={version}&custom=true#target%20one%3C%26%22',
+                'viewcode-back',
+            ),
+            (f'../api.html?version={version}&custom=true#second', 'viewcode-back'),
+            (
+                f'../guide/usage.html?version={version}&custom=true#third',
+                'viewcode-back',
+            ),
+        ]
+        assert '&amp;custom=true' in body
+        assert 'id="first&lt;&amp;&quot;"' in body
 
 
 @pytest.mark.sphinx(
