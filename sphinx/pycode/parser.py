@@ -35,6 +35,12 @@ def filter_whitespace(code: str) -> str:
     return code.replace('\f', ' ')  # replace FF (form feed) with whitespace
 
 
+def _physical_lines(code: str) -> list[str]:
+    # Python counts CR, LF and CRLF as line endings. str.splitlines() also
+    # splits on Unicode separators inside comments and string literals.
+    return StringIO(code, newline=None).readlines()
+
+
 def get_assign_targets(node: AssignmentLike) -> list[ast.expr]:
     """Get list of targets from AssignmentLike node."""
     if isinstance(node, ast.Assign):
@@ -632,9 +638,8 @@ class Parser:
         tree = ast.parse(self.code, type_comments=True)
         self.accessors = {}
         self._find_accessors(tree)
-        picker = VariableCommentPicker(
-            StringIO(self.code, newline=None).readlines(), self.encoding
-        )
+
+        picker = VariableCommentPicker(_physical_lines(self.code), self.encoding)
         picker.visit(tree)
         self.annotations = picker.annotations
         self.comments = picker.comments
@@ -643,22 +648,22 @@ class Parser:
         self.overloads = picker.overloads
 
     def _find_accessors(self, parent: ast.AST, prefix: str = '') -> None:
-        # Branches can contain alternate implementations in the same scope.
-        # Leave function bodies alone and let DefinitionFinder supply ranges.
+        # Unlike VariableCommentPicker, include alternate implementations in
+        # exception handlers. Stop at function bodies and let DefinitionFinder
+        # supply the source ranges.
         for node in ast.iter_child_nodes(parent):
             if isinstance(node, ast.ClassDef):
                 self._find_accessors(node, prefix + node.name + '.')
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 name = prefix + node.name
                 for decorator in node.decorator_list:
-                    kind = (
-                        decorator.id
-                        if isinstance(decorator, ast.Name)
-                        else decorator.attr
-                        if isinstance(decorator, ast.Attribute)
-                        else ''
-                    )
-                    if kind in {'property', 'cached_property', 'getter'}:
+                    if isinstance(decorator, ast.Name):
+                        kind = decorator.id
+                    elif isinstance(decorator, ast.Attribute):
+                        kind = decorator.attr
+                    else:
+                        continue
+                    if kind in {'property', 'cached_property'}:
                         kind = 'getter'
                     if kind in {'getter', 'setter', 'deleter'}:
                         self.accessors.setdefault(name, []).append((node.lineno, kind))
@@ -667,7 +672,7 @@ class Parser:
 
     def parse_definition(self) -> None:
         """Parse the location of definitions from the code."""
-        parser = DefinitionFinder(StringIO(self.code, newline=None).readlines())
+        parser = DefinitionFinder(_physical_lines(self.code))
         parser.parse()
         self.definitions = parser.definitions
         self.definition_occurrences = parser.definition_occurrences

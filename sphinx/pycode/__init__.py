@@ -31,6 +31,23 @@ class _DefinitionIndex:
     accessors: dict[_DefinitionTag, frozenset[str]]
     version: tuple[int, str, tuple[int, int]]
 
+    @classmethod
+    def from_parser(cls, parser: Parser) -> _DefinitionIndex:
+        """Match accessor roles from the AST to the token-based source ranges."""
+        occurrences = {
+            name: tuple(tags) for name, tags in parser.definition_occurrences.items()
+        }
+        accessors = {}
+        for name, decorators in parser.accessors.items():
+            for tag in occurrences.get(name, ()):
+                _, start, end = tag
+                roles = frozenset(
+                    role for line, role in decorators if start <= line <= end
+                )
+                if roles:
+                    accessors[tag] = roles
+        return cls(occurrences, accessors, _DEFINITION_INDEX_VERSION)
+
     def copy(self) -> _DefinitionIndex:
         return replace(
             self, occurrences=self.occurrences.copy(), accessors=self.accessors.copy()
@@ -49,17 +66,19 @@ class _DefinitionIndex:
             return None
         if first_line is None and accessor is None and kind is None:
             return occurrences[-1]
+
         candidates = []
         for tag in occurrences:
-            if kind is not None and tag[0] != kind:
+            tag_kind, start, end = tag
+            if kind is not None and tag_kind != kind:
                 continue
-            matches_line = first_line is not None and tag[1] <= first_line <= tag[2]
+            matches_line = first_line is not None and start <= first_line <= end
             if accessor is not None:
                 roles = self.accessors.get(tag)
                 # property(func) can point at an undecorated function, but
                 # a stale line must never select a different accessor.
                 if roles is None:
-                    if tag[0] != 'def' or not matches_line:
+                    if tag_kind != 'def' or not matches_line:
                         continue
                 elif accessor not in roles:
                     continue
@@ -206,21 +225,7 @@ class ModuleAnalyzer:
             self.finals = parser.finals
             self.overloads = parser.overloads
             self.tags = parser.definitions
-            occurrences = {
-                name: tuple(tags)
-                for name, tags in parser.definition_occurrences.items()
-            }
-            accessors = {}
-            for name, decorators in parser.accessors.items():
-                for tag in occurrences.get(name, ()):
-                    roles = frozenset(
-                        role for line, role in decorators if tag[1] <= line <= tag[2]
-                    )
-                    if roles:
-                        accessors[tag] = roles
-            self._definition_index = _DefinitionIndex(
-                occurrences, accessors, _DEFINITION_INDEX_VERSION
-            )
+            self._definition_index = _DefinitionIndex.from_parser(parser)
             self.tagorder = parser.deforders
             self._analyzed = True
         except Exception as exc:
