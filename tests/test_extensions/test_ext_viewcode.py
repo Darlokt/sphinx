@@ -115,8 +115,12 @@ def test_collect_pages_ignores_unused_modules(
     code = 'def function():\n    pass\n'
     tags = {'function': ('def', 1, 2)}
     entries = {
-        'sample': (code, tags, {}, 'sample'),
-        'sample.child': (code, tags, {'function': 'index'}, 'sample.child'),
+        'sample': (code, tags, {}),
+        'sample.child': (
+            code,
+            tags,
+            {'function': {('index', 'sample.child.function')}},
+        ),
         'unavailable': False,
     }
     app.env._viewcode_modules = entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
@@ -308,3 +312,92 @@ def test_viewcode_physical_lines(app: SphinxTestApp) -> None:
     assert 'foo\u2028bar' in before
     assert 'before\fafter' in before
     assert 'def f(): pass' in re.sub('<[^>]+>', '', block.partition('</div>')[0])
+
+
+@pytest.mark.parametrize(
+    'parallel',
+    [
+        pytest.param(
+            1, marks=pytest.mark.sphinx(parallel=1, srcdir='backlinks-serial')
+        ),
+        pytest.param(
+            2,
+            marks=[
+                pytest.mark.sphinx(parallel=2, srcdir='backlinks-parallel'),
+                pytest.mark.skipif(
+                    not parallel_available, reason='requires parallel readers'
+                ),
+            ],
+        ),
+    ],
+)
+@pytest.mark.sphinx(
+    'html', testroot='basic', confoverrides={'extensions': ['sphinx.ext.viewcode']}
+)
+def test_viewcode_imported_backlinks(app: SphinxTestApp, parallel: int) -> None:
+    (app.srcdir / 'index.rst').write_text(
+        'API\n===\n\n.. toctree::\n\n   api\n   sub\n'
+    )
+    for doc, module, name in [('api', 'pkg', 'first'), ('sub', 'pkg.sub', 'second')]:
+        (app.srcdir / f'{doc}.rst').write_text(
+            f'Functions\n=========\n\n.. py:module:: {module}\n\n'
+            f'.. py:function:: {name}()\n\n.. py:function:: shared()\n'
+        )
+    app.connect('viewcode-follow-imported', lambda *_: 'pkg.sub')
+    app.connect(
+        'viewcode-find-source',
+        lambda *_: (
+            'def first(): pass\ndef second(): pass\ndef shared(): pass\n',
+            {'first': ('def', 1, 1), 'second': ('def', 2, 2), 'shared': ('def', 3, 3)},
+        ),
+    )
+    merged: set[str] = set()
+    app.connect('env-merge-info', lambda _app, _env, docs, _other: merged.update(docs))
+    app.build()
+    assert not app.warning.getvalue()
+    if parallel == 2:
+        assert {'api', 'sub'} <= merged
+    page = (app.outdir / '_modules/pkg/sub.html').read_text(encoding='utf-8')
+    links = set(re.findall(r'class="viewcode-back" href="\.\./\.\./([^"]+)"', page))
+    assert links == {
+        'api.html#pkg.first',
+        'sub.html#pkg.sub.second',
+        'api.html#pkg.shared',
+    }
+    for link in links:
+        doc, target = link.split('#')
+        assert f'id="{target}"' in (app.outdir / doc).read_text(encoding='utf-8')
+
+    # Rereading one description must not discard the other page's target.
+    (app.srcdir / 'api.rst').write_text('Functions\n=========\n')
+    merged.clear()
+    app.build(filenames=[app.srcdir / 'api.rst'])
+    assert 'sub' not in merged
+    page = (app.outdir / '_modules/pkg/sub.html').read_text(encoding='utf-8')
+    assert '../../sub.html#pkg.sub.shared' in page
+    assert '../../api.html#pkg.shared' not in page
+
+
+@pytest.mark.sphinx(
+    'html',
+    testroot='basic',
+    srcdir='backlinks-no-index',
+    confoverrides={
+        'extensions': ['sphinx.ext.viewcode'],
+        'viewcode_follow_imported_members': False,
+    },
+)
+def test_viewcode_backlink_without_target(app: SphinxTestApp) -> None:
+    (app.srcdir / 'index.rst').write_text(
+        '.. py:function:: f()\n   :module: pkg\n   :no-index:\n'
+    )
+    app.connect(
+        'viewcode-find-source', lambda *_: ('def f(): pass\n', {'f': ('def', 1, 1)})
+    )
+    app.build()
+    assert '_modules/pkg.html#f' in (app.outdir / 'index.html').read_text(
+        encoding='utf-8'
+    )
+    page = (app.outdir / '_modules/pkg.html').read_text(encoding='utf-8')
+    assert 'id="f"' in page
+    assert 'class="viewcode-back"' not in page

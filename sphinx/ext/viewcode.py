@@ -117,7 +117,7 @@ def doctree_read(app: Sphinx, doctree: Node) -> None:
     if not hasattr(env, '_viewcode_modules'):
         env._viewcode_modules = {}  # type: ignore[attr-defined]
 
-    def has_tag(modname: str, fullname: str, docname: str, refname: str) -> bool:
+    def has_tag(modname: str, fullname: str, target_id: str | None) -> bool:
         entry = env._viewcode_modules.get(modname, None)  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
         if entry is False:
             return False
@@ -137,11 +137,16 @@ def doctree_read(app: Sphinx, doctree: Node) -> None:
             code, tags = code_tags
 
         if entry is None or entry[0] != code:
-            entry = code, tags, {}, refname
+            entry = code, tags, {}
             env._viewcode_modules[modname] = entry  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-        _, tags, used, _ = entry
+        _, tags, used = entry
         if fullname in tags:
-            used[fullname] = docname
+            # Two objects in one module can be documented under different
+            # imports. Each target belongs to the page that supplied it.
+            used.setdefault(fullname, set()).add((
+                env.current_document.docname,
+                target_id,
+            ))
             return True
 
         return False
@@ -149,13 +154,16 @@ def doctree_read(app: Sphinx, doctree: Node) -> None:
     for objnode in list(doctree.findall(addnodes.desc)):
         if objnode.get('domain') != 'py':
             continue
+        signatures = [
+            node for node in objnode if isinstance(node, addnodes.desc_signature)
+        ]
+        fallback_id = next(
+            (node['ids'][0] for node in signatures if node.get('ids')), None
+        )
         names: set[str] = set()
-        for signode in objnode:
-            if not isinstance(signode, addnodes.desc_signature):
-                continue
+        for signode in signatures:
             modname = signode.get('module')
             fullname = signode.get('fullname')
-            refname = modname
             if env.config.viewcode_follow_imported_members:
                 new_modname = events.emit_firstresult(
                     'viewcode-follow-imported', modname, fullname
@@ -165,8 +173,8 @@ def doctree_read(app: Sphinx, doctree: Node) -> None:
                 modname = new_modname
             if not modname:
                 continue
-            fullname = signode.get('fullname')
-            if not has_tag(modname, fullname, env.current_document.docname, refname):
+            target_id = signode['ids'][0] if signode.get('ids') else fallback_id
+            if not has_tag(modname, fullname, target_id):
                 continue
             if fullname in names:
                 # only one link per name, please
@@ -193,9 +201,8 @@ def env_merge_info(
         else:
             if env._viewcode_modules[modname]:  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
                 used = env._viewcode_modules[modname][2]  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-                for fullname, docname in entry[2].items():
-                    if fullname not in used:
-                        used[fullname] = docname
+                for fullname, targets in entry[2].items():
+                    used.setdefault(fullname, set()).update(targets)
 
 
 def env_purge_doc(app: Sphinx, env: BuildEnvironment, docname: str) -> None:
@@ -205,10 +212,13 @@ def env_purge_doc(app: Sphinx, env: BuildEnvironment, docname: str) -> None:
         if entry is False:
             continue
 
-        _code, _tags, used, _refname = entry
-        for fullname in list(used):
-            if used[fullname] == docname:
-                used.pop(fullname)
+        _code, _tags, used = entry
+        for fullname, targets in list(used.items()):
+            remaining = {target for target in targets if target[0] != docname}
+            if remaining:
+                used[fullname] = remaining
+            else:
+                del used[fullname]
 
         if len(used) == 0:
             modules.pop(modname)
@@ -307,7 +317,7 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
         if not should_generate_module_page(app, modname):
             continue
 
-        code, tags, used, refname = entry
+        code, tags, used = entry
         # construct a page name for the highlighted source
         pagename = posixpath.join(OUTPUT_DIRNAME, modname.replace('.', '/'))
         # highlight the source using the builder's highlighter
@@ -330,14 +340,21 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
         # properly nested!)
         max_index = len(lines) - 1
         link_text = _('[docs]')
-        for name, docname in used.items():
+        for name, targets in used.items():
             _type, start, end = tags[name]
-            backlink = urito(pagename, docname) + '#' + refname + '.' + name
-            lines[start] = (
-                f'<div class="viewcode-block" id="{name}">\n'
-                f'<a class="viewcode-back" href="{backlink}">{link_text}</a>\n'
-                + lines[start]
+            prefix = f'<div class="viewcode-block" id="{name}">\n'
+            # Select a real destination independently of reader merge order.
+            target = min(
+                ((doc, anchor) for doc, anchor in targets if anchor is not None),
+                default=None,
             )
+            if target is not None:
+                docname, target_id = target
+                backlink = urito(pagename, docname) + '#' + target_id
+                prefix += (
+                    f'<a class="viewcode-back" href="{backlink}">{link_text}</a>\n'
+                )
+            lines[start] = prefix + lines[start]
             lines[min(end, max_index)] += '</div>\n'
 
         # try to find parents (for submodules)
@@ -418,6 +435,6 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.add_post_transform(ViewcodeAnchorTransform)
     return {
         'version': sphinx.__display_version__,
-        'env_version': 1,
+        'env_version': 2,
         'parallel_read_safe': True,
     }
