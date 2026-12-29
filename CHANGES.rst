@@ -18,6 +18,7 @@ Bugs fixed
 
 * pycode: Avoid treating continued matrix multiplication as a decorator for
   the following definition.
+* dirhtml: Quote special characters in page URLs, including directory indexes.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

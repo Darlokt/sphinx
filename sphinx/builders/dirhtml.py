@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from sphinx.builders.html import StandaloneHTMLBuilder
 from sphinx.util import logging
@@ -28,8 +29,8 @@ class DirectoryHTMLBuilder(StandaloneHTMLBuilder):
         if docname == 'index':
             return ''
         if docname.endswith(SEP + 'index'):
-            return docname[:-5]  # up to sep
-        return docname + SEP
+            return quote(docname.removesuffix('index'))
+        return quote(docname) + SEP
 
     def get_output_path(self, page_name: str, /) -> Path:
         page_parts = page_name.split(SEP)
