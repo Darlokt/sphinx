@@ -324,7 +324,7 @@ Here is a more detailed list of these events.
    .. versionchanged:: 9.3
       Builds targeting individual source files also write the documents
       returned by this event. Only return documents whose output depends
-      on the update.
+      on the update. See :ref:`viewcode-source-menu` for an example.
 
 .. event:: env-get-updated (app, env)
 
