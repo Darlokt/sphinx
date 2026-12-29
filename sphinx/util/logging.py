@@ -131,6 +131,32 @@ class SphinxLoggerAdapter(logging.LoggerAdapter[logging.Logger]):
 
     KEYWORDS = ['type', 'subtype', 'location', 'nonl', 'color', 'once']
 
+    def _debug_enabled(self) -> bool:
+        """Check whether constructing an expensive debug record is necessary."""
+        logger = self.logger
+        if not logger.isEnabledFor(logging.DEBUG):
+            return False
+        # Filters and custom factories can observe records before dispatch.
+        if (
+            type(logger) is not logging.Logger
+            or logger.filters
+            or logging.getLogRecordFactory() is not logging.LogRecord
+        ):
+            return True
+
+        # Sphinx sets the level on handlers. Collectors can temporarily
+        # replace them, so check the live chain on each call.
+        while True:
+            for handler in logger.handlers:
+                if handler.level <= logging.DEBUG:
+                    return True
+            if not logger.propagate or logger.parent is None:
+                break
+            logger = logger.parent
+        return (
+            logging.lastResort is not None and logging.lastResort.level <= logging.DEBUG
+        )
+
     def log(  # type: ignore[override]
         self, level: int | str, msg: str, *args: Any, **kwargs: Any
     ) -> None:

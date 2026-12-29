@@ -13,6 +13,7 @@ Deprecated
 Features added
 --------------
 
+* Events: Avoid formatting event arguments when debug logging is inactive.
 * Builders: Read a single outdated document in the main process even with
   multiple jobs, avoiding a redundant transfer of the build environment.
 

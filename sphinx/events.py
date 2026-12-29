@@ -425,14 +425,14 @@ class EventManager:
 
            Added *allowed_exceptions* to specify path-through exceptions
         """
-        # not every object likes to be repr()'d
-        # (think random stuff coming via autodoc)
-        try:
-            repr_args = repr(args)
-        except Exception:
-            pass
-        else:
-            logger.debug('[app] emitting event: %r%s', name, repr_args)
+        if logger._debug_enabled():
+            # Some objects passed by autodoc cannot be repr()'d.
+            try:
+                repr_args = repr(args)
+            except Exception:
+                pass
+            else:
+                logger.debug('[app] emitting event: %r%s', name, repr_args)
 
         results = []
         listeners = sorted(self.listeners[name], key=attrgetter('priority'))
