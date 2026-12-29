@@ -466,3 +466,10 @@ def test_source_definitions_stale_analysis(monkeypatch: pytest.MonkeyPatch) -> N
 def test_definition_physical_lines() -> None:
     code = 'a = "foo\u2028bar"\n# before\fafter\ndef f(): pass\n'
     assert ModuleAnalyzer.for_string(code, 'example').find_tags()['f'] == ('def', 3, 3)
+
+
+def test_repeated_parse_replaces_accessors() -> None:
+    parser = Parser('class C:\n    @property\n    def x(self): pass\n')
+    for _ in range(2):
+        parser.parse()
+        assert parser.accessors == {'C.x': [(3, 'getter')]}

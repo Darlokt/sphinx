@@ -630,6 +630,7 @@ class Parser:
     def parse_comments(self) -> None:
         """Parse the code and pick up comments."""
         tree = ast.parse(self.code, type_comments=True)
+        self.accessors = {}
         self._find_accessors(tree)
         picker = VariableCommentPicker(
             StringIO(self.code, newline=None).readlines(), self.encoding

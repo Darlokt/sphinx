@@ -71,6 +71,7 @@ Bugs fixed
   validate selected source ranges before writing HTML.
 * pycode: Avoid treating continued matrix multiplication as a decorator for
   the following definition. Refresh cached definition indexes after the fix.
+* pycode: Avoid accumulating duplicate property accessors on repeated parses.
 
 * #14675, #6651: viewcode: Generate pages and navigation from actual source
   requests and use each description's target ID for backlinks, including
