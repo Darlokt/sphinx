@@ -180,7 +180,7 @@ class EventManager:
     def connect(
         self,
         name: Literal['env-updated'],
-        callback: Callable[[Sphinx, BuildEnvironment], str],
+        callback: Callable[[Sphinx, BuildEnvironment], Iterable[str] | None],
         priority: int,
     ) -> int: ...
 

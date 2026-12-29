@@ -43,3 +43,26 @@ Utility types
 
 .. autoclass:: sphinx.util.typing.ExtensionMetadata
    :members:
+
+
+Python source analysis
+----------------------
+
+.. autoclass:: sphinx.pycode.ModuleAnalyzer
+
+   .. automethod:: find_tags
+
+   .. automethod:: find_definition
+
+      .. versionadded:: 9.3
+
+      Use ``accessor='getter'``, ``'setter'``, or ``'deleter'`` to select
+      a property accessor. The analyzer considers all branches of a
+      conditional without evaluating it. For example, if both branches
+      define a getter, ``find_definition('C.x', accessor='getter')``
+      returns ``None``. Pass ``first_line=C.x.fget.__code__.co_firstlineno``
+      to select the active getter.
+
+      A line inside a recognized setter cannot select it as a getter.
+      For a property built with ``property(func)``, the function has no
+      accessor decorator. Supply a line in the function to identify it.

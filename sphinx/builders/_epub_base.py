@@ -26,6 +26,7 @@ from sphinx.util.fileutil import copy_asset_file
 from sphinx.util.osutil import copyfile, ensuredir, relpath
 
 if TYPE_CHECKING:
+    from collections.abc import Set
     from typing import Any
 
     from docutils.nodes import Element, Node
@@ -39,6 +40,10 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+# Pages explicitly regenerated as a complete set may remain in the loose
+# output directory after retirement. Other collectors can emit deltas.
+_CURRENT_BUILD_ONLY = '<!-- sphinx:epub-current-build-only -->'
 
 
 # (Fragment) templates from which the metainfo files content.opf and
@@ -486,6 +491,10 @@ class EpubBuilder(StandaloneHTMLBuilder):
     def copy_download_files(self) -> None:
         pass
 
+    def prepare_writing(self, docnames: Set[str]) -> None:
+        super().prepare_writing(docnames)
+        self._current_pages: set[Path] = set()
+
     def handle_page(
         self,
         pagename: str,
@@ -504,10 +513,31 @@ class EpubBuilder(StandaloneHTMLBuilder):
             if not self.use_index:
                 return
             self.fix_genindex(addctx['genindexentries'])
+        self._current_pages.add(outfilename or self.get_output_path(pagename))
         addctx['doctype'] = self.doctype
         super().handle_page(
             pagename, addctx, templatename, outfilename=outfilename, event_arg=event_arg
         )
+
+    def _render_page(self, templatename: str, ctx: dict[str, Any]) -> str:
+        output = super()._render_page(templatename, ctx)
+        if ctx.get('epub_current_build_only'):
+            output += '\n' + _CURRENT_BUILD_ONLY
+        return output
+
+    def _is_retired_page(self, path: Path) -> bool:
+        if path in self._current_pages:
+            return False
+        # A document can be unchanged or written by a different process.
+        name = path.relative_to(self.outdir).with_suffix('').as_posix()
+        if name in self.env.found_docs:
+            return False
+        marker = _CURRENT_BUILD_ONLY.encode()
+        with path.open('rb') as stream:
+            if stream.seek(0, os.SEEK_END) < len(marker):
+                return False
+            stream.seek(-len(marker), os.SEEK_END)
+            return stream.read() == marker and not self._is_extra_file(path.resolve())
 
     def build_mimetype(self) -> None:
         """Write the metainfo file mimetype."""
@@ -565,6 +595,7 @@ class EpubBuilder(StandaloneHTMLBuilder):
         self.files: list[str] = []
         self.ignored_files = [
             '.buildinfo',
+            '.buildinfo.bak',
             'mimetype',
             'content.opf',
             'toc.ncx',
@@ -578,14 +609,19 @@ class EpubBuilder(StandaloneHTMLBuilder):
         ]
         if not self.use_index:
             self.ignored_files.append('genindex' + self.out_suffix)
+        retired: set[str] = set()
         for root, dirs, files in os.walk(self.outdir):
             root_path = Path(root)
-            dirs.sort()
+            dirs[:] = sorted(d for d in dirs if root_path / d != self.doctreedir)
             for fn in sorted(files):
-                filename = relpath(root_path / fn, self.outdir)
+                path = root_path / fn
+                filename = relpath(path, self.outdir)
                 if filename in self.ignored_files:
                     continue
                 ext = os.path.splitext(filename)[-1]
+                if ext == self.out_suffix and self._is_retired_page(path):
+                    retired.add(filename.replace(os.sep, '/'))
+                    continue
                 if ext not in self.media_types:
                     # we always have JS and potentially OpenSearch files, don't
                     # always warn about them
@@ -660,6 +696,8 @@ class EpubBuilder(StandaloneHTMLBuilder):
         if self.config.epub_guide:
             for type, uri, title in self.config.epub_guide:
                 file = uri.split('#')[0]
+                if file.replace(os.sep, '/') in retired:
+                    continue
                 if file not in self.files:
                     self.files.append(file)
                 if type == 'cover':

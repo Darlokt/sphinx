@@ -133,6 +133,7 @@ class Builder:
 
         # these get set later
         self.parallel_ok = False
+        self._write_dependencies: set[str] = set()
         self.finish_tasks: Any = None
 
     @property
@@ -567,9 +568,14 @@ class Builder:
             )
             raise SphinxError(msg % master_doc_path)
 
+        # Keep explicit rewrite requests separate from incidental rereads.
+        # A targeted build needs the former even when they overlap the latter.
+        self._write_dependencies.clear()
         for retval in self.events.emit('env-updated', self.env):
             if retval is not None:
-                docnames.extend(retval)
+                self._write_dependencies.update(retval)
+        self._write_dependencies.intersection_update(self.env.found_docs)
+        docnames.extend(self._write_dependencies.difference(docnames))
 
         # workaround: marked as okay to call builder.read() twice in same process
         self.env.config_status = CONFIG_OK
@@ -720,6 +726,8 @@ class Builder:
         if method == 'update':
             # build updated ones as well
             docnames = set(build_docnames) | set(updated_docnames)
+        elif method == 'specific':
+            docnames = set(build_docnames) | self._write_dependencies
         else:
             docnames = set(build_docnames)
         if docnames:

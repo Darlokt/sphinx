@@ -9,9 +9,10 @@ import pygments
 import pytest
 from pygments.formatters.html import HtmlFormatter
 from pygments.lexer import RegexLexer
+from pygments.style import Style
 from pygments.token import Name, Text
 
-from sphinx.highlighting import PygmentsBridge
+from sphinx.highlighting import PygmentsBridge, _get_highlighting_fingerprint
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -45,6 +46,123 @@ class MyFormatter(HtmlFormatter[str]):
         outfile: TextIO,
     ) -> None:
         outfile.writelines(tok[1] for tok in tokensource)
+
+
+def test_source_highlighting_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    class ThemeStyle(Style):
+        styles = {Name: '#000000'}
+
+    bridge = PygmentsBridge('html', 'alabaster.support.Alabaster')
+    fingerprint = _get_highlighting_fingerprint(
+        bridge, 'name\n', 'python', linenos=False
+    )
+    assert fingerprint is not None
+    assert fingerprint == _get_highlighting_fingerprint(
+        bridge, 'name\n', 'python', linenos=False
+    )
+    assert fingerprint != _get_highlighting_fingerprint(
+        bridge, 'changed\n', 'python', linenos=False
+    )
+    assert fingerprint != _get_highlighting_fingerprint(
+        bridge, 'name\n', 'python', linenos=True
+    )
+    assert fingerprint != _get_highlighting_fingerprint(
+        bridge, 'name\n', 'default', linenos=False
+    )
+    bridge.formatter_args['style'] = ThemeStyle
+    before = _get_highlighting_fingerprint(bridge, 'name\n', 'python', linenos=True)
+    monkeypatch.setattr(ThemeStyle, 'background_color', '#123456')
+    after = _get_highlighting_fingerprint(bridge, 'name\n', 'python', linenos=True)
+    assert before is not None
+    assert after is not None
+    assert before != after
+    monkeypatch.setattr(ThemeStyle, 'line_number_color', '#abcdef')
+    assert after != _get_highlighting_fingerprint(
+        bridge, 'name\n', 'python', linenos=True
+    )
+    monkeypatch.setattr(pygments, '__version__', 'changed')
+    assert fingerprint != _get_highlighting_fingerprint(
+        bridge, 'name\n', 'python', linenos=False
+    )
+
+
+@pytest.mark.parametrize(
+    'method',
+    [
+        'highlight_block',
+        '_highlight_block',
+        'get_lexer',
+        'get_formatter',
+        'get_stylesheet',
+    ],
+)
+def test_source_highlighting_override(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    from functools import wraps
+
+    original = getattr(PygmentsBridge, method)
+
+    @wraps(original)
+    def replacement(*args: object, **kwargs: object) -> str:
+        return 'custom'
+
+    monkeypatch.setattr(PygmentsBridge, method, replacement)
+    assert (
+        _get_highlighting_fingerprint(
+            PygmentsBridge('html'), 'name', 'python', linenos=False
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    'options',
+    [{'filters': ['codetagify']}, {'stripall': True}, {'tabsize': '4'}],
+)
+def test_source_highlighting_uncached_options(options: dict[str, object]) -> None:
+    assert (
+        _get_highlighting_fingerprint(
+            PygmentsBridge(), 'name', 'python', linenos=False, opts=options
+        )
+        is None
+    )
+
+
+def test_source_highlighting_custom_components(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sphinx import highlighting
+
+    bridge = PygmentsBridge('html')
+    bridge.formatter = MyFormatter
+    assert (
+        _get_highlighting_fingerprint(bridge, 'name', 'python', linenos=False) is None
+    )
+    bridge.formatter = HtmlFormatter
+    bridge.formatter_args['noclasses'] = True
+    assert (
+        _get_highlighting_fingerprint(bridge, 'name', 'python', linenos=False) is None
+    )
+    del bridge.formatter_args['noclasses']
+    monkeypatch.setitem(highlighting.lexer_classes, 'python', MyLexer)
+    assert (
+        _get_highlighting_fingerprint(bridge, 'name', 'python', linenos=False) is None
+    )
+    monkeypatch.setitem(highlighting.lexers, 'none', MyLexer())
+    assert _get_highlighting_fingerprint(bridge, 'name', 'none', linenos=False) is None
+    assert _get_highlighting_fingerprint(bridge, 'name', 'guess', linenos=False) is None
+
+
+def test_source_highlighting_procedural_style() -> None:
+    class CustomStyle(Style):
+        @classmethod
+        def style_for_token(cls, token: object) -> dict[str, object]:
+            return {}
+
+    bridge = PygmentsBridge('html')
+    bridge.formatter_args['style'] = CustomStyle
+    assert (
+        _get_highlighting_fingerprint(bridge, 'name', 'python', linenos=False) is None
+    )
 
 
 @pytest.mark.sphinx('html', testroot='root')

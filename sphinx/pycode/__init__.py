@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import tokenize
+from dataclasses import dataclass, replace
 from importlib import import_module
 from typing import TYPE_CHECKING
 
@@ -13,7 +15,57 @@ from sphinx.util._pathlib import _StrPath
 if TYPE_CHECKING:
     import os
     from inspect import Signature
+    from pathlib import Path
     from typing import Any, Literal
+
+type _DefinitionTag = tuple[str, int, int]
+_DEFINITION_INDEX_VERSION = (4, sys.implementation.name, sys.version_info[:2])
+
+
+@dataclass(frozen=True, slots=True)
+class _DefinitionIndex:
+    """Owned, complete source ranges; no parser or live Python objects."""
+
+    occurrences: dict[str, tuple[_DefinitionTag, ...]]
+    accessors: dict[_DefinitionTag, frozenset[str]]
+    version: tuple[int, str, tuple[int, int]]
+
+    def copy(self) -> _DefinitionIndex:
+        return replace(
+            self, occurrences=self.occurrences.copy(), accessors=self.accessors.copy()
+        )
+
+    def find(
+        self,
+        name: str,
+        *,
+        first_line: int | None = None,
+        accessor: str | None = None,
+        kind: Literal['class', 'def'] | None = None,
+    ) -> _DefinitionTag | None:
+        occurrences = self.occurrences.get(name, ())
+        if not occurrences:
+            return None
+        if first_line is None and accessor is None and kind is None:
+            return occurrences[-1]
+        candidates = []
+        for tag in occurrences:
+            if kind is not None and tag[0] != kind:
+                continue
+            matches_line = first_line is not None and tag[1] <= first_line <= tag[2]
+            if accessor is not None:
+                roles = self.accessors.get(tag)
+                # property(func) can point at an undecorated function, but
+                # a stale line must never select a different accessor.
+                if roles is None:
+                    if tag[0] != 'def' or not matches_line:
+                        continue
+                elif accessor not in roles:
+                    continue
+            if matches_line:
+                return tag
+            candidates.append(tag)
+        return candidates[0] if len(candidates) == 1 else None
 
 
 class ModuleAnalyzer:
@@ -25,7 +77,7 @@ class ModuleAnalyzer:
     tags: dict[str, tuple[str, int, int]]
 
     # cache for analyzer objects -- caches both by module and file name
-    cache: dict[tuple[Literal['file', 'module'], str | _StrPath], Any] = {}
+    cache: dict[tuple[Literal['file', 'module'], str | Path], Any] = {}
 
     @staticmethod
     def get_module_source(modname: str) -> tuple[_StrPath | None, str | None]:
@@ -153,6 +205,21 @@ class ModuleAnalyzer:
             self.finals = parser.finals
             self.overloads = parser.overloads
             self.tags = parser.definitions
+            occurrences = {
+                name: tuple(tags)
+                for name, tags in parser.definition_occurrences.items()
+            }
+            accessors = {}
+            for name, decorators in parser.accessors.items():
+                for tag in occurrences.get(name, ()):
+                    roles = frozenset(
+                        role for line, role in decorators if tag[1] <= line <= tag[2]
+                    )
+                    if roles:
+                        accessors[tag] = roles
+            self._definition_index = _DefinitionIndex(
+                occurrences, accessors, _DEFINITION_INDEX_VERSION
+            )
             self.tagorder = parser.deforders
             self._analyzed = True
         except Exception as exc:
@@ -168,3 +235,29 @@ class ModuleAnalyzer:
         """Find class, function and method definitions and their location."""
         self.analyze()
         return self.tags
+
+    def _get_definition_index(self) -> _DefinitionIndex:
+        self.analyze()
+        return self._definition_index.copy()
+
+    def find_definition(
+        self,
+        name: str,
+        *,
+        first_line: int | None = None,
+        accessor: Literal['getter', 'setter', 'deleter'] | None = None,
+    ) -> tuple[str, int, int] | None:
+        """Find an occurrence of a definition, including property accessors.
+
+        ``first_line`` identifies a definition by a line in its source range,
+        including decorators. ``accessor`` selects a property accessor.
+        If the line is missing or outdated, return the only matching
+        occurrence, or ``None`` if there is no unique match. Without either
+        selector, return the same definition as :meth:`find_tags`.
+        """
+        self.analyze()
+        if first_line is None and accessor is None:
+            return self.tags.get(name)
+        return self._definition_index.find(
+            name, first_line=first_line, accessor=accessor
+        )

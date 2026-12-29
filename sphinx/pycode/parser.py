@@ -10,6 +10,7 @@ import itertools
 import operator
 import re
 import tokenize
+from io import StringIO
 from token import DEDENT, INDENT, NAME, NEWLINE, NUMBER, OP, STRING
 from tokenize import COMMENT, NL
 from typing import TYPE_CHECKING
@@ -522,6 +523,7 @@ class DefinitionFinder(TokenProcessor):
         self.context: list[str] = []
         self.indents: list[tuple[str, str | None, int | None]] = []
         self.definitions: dict[str, tuple[str, int, int]] = {}
+        self.definition_occurrences: dict[str, list[tuple[str, int, int]]] = {}
 
     def add_definition(self, name: str, entry: tuple[str, int, int]) -> None:
         """Add a location of definition."""
@@ -530,6 +532,7 @@ class DefinitionFinder(TokenProcessor):
             pass
         else:
             self.definitions[name] = entry
+            self.definition_occurrences.setdefault(name, []).append(entry)
 
     def parse(self) -> None:
         """Parse the code to obtain location of definitions."""
@@ -539,6 +542,10 @@ class DefinitionFinder(TokenProcessor):
                 break
             if token == COMMENT:
                 pass
+            elif token == OP and token.value in {'(', '[', '{'}:
+                # An @ inside an expression is an operator, not a decorator.
+                closing = {'(': ')', '[': ']', '{': '}'}[token.value]
+                self.fetch_until([OP, closing])
             elif token == [OP, '@'] and (
                 self.previous is None
                 or self.previous.match(NEWLINE, NL, INDENT, DEDENT)
@@ -601,8 +608,10 @@ class Parser:
         self.comments: dict[tuple[str, str], str] = {}
         self.deforders: dict[str, int] = {}
         self.definitions: dict[str, tuple[str, int, int]] = {}
+        self.definition_occurrences: dict[str, list[tuple[str, int, int]]] = {}
         self.finals: list[str] = []
         self.overloads: dict[str, list[Signature]] = {}
+        self.accessors: dict[str, list[tuple[int, str]]] = {}
 
     def parse(self) -> None:
         """Parse the source code."""
@@ -612,7 +621,10 @@ class Parser:
     def parse_comments(self) -> None:
         """Parse the code and pick up comments."""
         tree = ast.parse(self.code, type_comments=True)
-        picker = VariableCommentPicker(self.code.splitlines(True), self.encoding)
+        self._find_accessors(tree)
+        picker = VariableCommentPicker(
+            StringIO(self.code, newline=None).readlines(), self.encoding
+        )
         picker.visit(tree)
         self.annotations = picker.annotations
         self.comments = picker.comments
@@ -620,8 +632,32 @@ class Parser:
         self.finals = picker.finals
         self.overloads = picker.overloads
 
+    def _find_accessors(self, parent: ast.AST, prefix: str = '') -> None:
+        # Branches can contain alternate implementations in the same scope.
+        # Leave function bodies alone and let DefinitionFinder supply ranges.
+        for node in ast.iter_child_nodes(parent):
+            if isinstance(node, ast.ClassDef):
+                self._find_accessors(node, prefix + node.name + '.')
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = prefix + node.name
+                for decorator in node.decorator_list:
+                    kind = (
+                        decorator.id
+                        if isinstance(decorator, ast.Name)
+                        else decorator.attr
+                        if isinstance(decorator, ast.Attribute)
+                        else ''
+                    )
+                    if kind in {'property', 'cached_property', 'getter'}:
+                        kind = 'getter'
+                    if kind in {'getter', 'setter', 'deleter'}:
+                        self.accessors.setdefault(name, []).append((node.lineno, kind))
+            elif isinstance(node, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                self._find_accessors(node, prefix)
+
     def parse_definition(self) -> None:
         """Parse the location of definitions from the code."""
-        parser = DefinitionFinder(self.code.splitlines(True))
+        parser = DefinitionFinder(StringIO(self.code, newline=None).readlines())
         parser.parse()
         self.definitions = parser.definitions
+        self.definition_occurrences = parser.definition_occurrences

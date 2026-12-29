@@ -7,14 +7,59 @@ Dependencies
 Incompatible changes
 --------------------
 
+* viewcode: Replace the private ``env._viewcode_modules`` cache with
+  document-owned source requests. Extensions using that cache must migrate to
+  the documented source-link and source-page query interfaces. Source providers
+  must supply consistent module snapshots during a build.
+
 Deprecated
 ----------
 
 Features added
 --------------
 
+* HTML: Allow ``html-collect-pages`` handlers to request output collision
+  checks and limit EPUB inclusion to pages generated in the current build.
+* viewcode: Add rich source and source-location events, explicit whole-module
+  source links, and a query for published source pages. Improve resolution of
+  aliases, inherited members, properties, cached properties, and wrapped callables.
+* viewcode: Reuse source analysis and raw syntax highlighting on incremental
+  builds while refreshing source inputs, links, templates, and page callbacks.
+  Share current object bindings across parallel reader merging and finalization,
+  reduce persisted request data, and avoid repeated module dependency work.
+  Share validated immutable source tags, cache final module-page names, and
+  reuse backlink URI prefixes and acquired snapshots within each build.
+* Add ``ModuleAnalyzer.find_definition()`` to select definition occurrences
+  and property accessor ranges without changing ``find_tags()`` results.
+  Viewcode uses runtime source lines to distinguish repeated classes
+  and conditional implementations and skips ambiguous matches.
+
 Bugs fixed
 ----------
+
+* Builders: Honor explicit rewrite requests from ``env-updated`` when
+  building selected source files.
+* viewcode: Refresh changed source links in targeted builds and output
+  directories sharing doctrees. Track ZIP archives as source dependencies.
+* EPUB: Exclude nested doctree caches, build information backups and retired
+  viewcode pages from the archive. Rebuild when ``viewcode_enable_epub`` changes.
+
+* #13303: viewcode: Apply ``highlight_options`` to source pages while
+  preserving source line positions. Avoid caching recovered highlighting
+  results that can bypass custom lexers.
+* viewcode: Respect ``only`` conditions for source links and backlinks.
+  Avoid refreshing obsolete source requests when rereading a document.
+* pycode: Preserve physical line numbers for definitions following strings
+  containing Unicode line separators.
+* viewcode: Bound wrapper resolution and preserve class and named-export source
+  identities. Tolerate unused unrenderable source tags from providers, and
+  validate selected source ranges before writing HTML.
+* pycode: Avoid treating continued matrix multiplication as a decorator for
+  the following definition. Refresh cached definition indexes after the fix.
+
+* #14675, #6651: viewcode: Generate pages and navigation from actual source
+  requests and use each description's target ID for backlinks, including
+  when several modules re-export the same object.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

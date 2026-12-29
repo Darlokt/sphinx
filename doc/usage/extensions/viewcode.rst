@@ -11,28 +11,28 @@
    :language: Python
 
 This extension looks at your Python object descriptions (``.. class::``, ``..
-function::`` etc.) and tries to find the source files where the objects are
-contained.  When found, a separate HTML page will be output for each module with
-a highlighted version of the source code, and a link will be added to all object
-descriptions that leads to the source code of the described object.  A link back
-from the source to the description will also be inserted.
+function::`` etc.) and tries to find their source definitions. When a definition
+is found, viewcode adds a ``[source]`` link to the description and generates a
+highlighted source page for its module. A ``[docs]`` backlink leads to an existing
+documentation target when one is available. Extensions can also request a
+whole-module source page without documenting an individual object.
 
 .. warning::
 
-   Basically, ``viewcode`` extension will import the modules being linked to.
-   If any modules have side effects on import, these will be executed when
-   ``sphinx-build`` is run.
+   By default, viewcode imports modules to resolve objects and obtain source.
+   Any import side effects can therefore run during ``sphinx-build``.
 
    If you document scripts (as opposed to library modules), make sure their
    main routine is protected by a ``if __name__ == '__main__'`` condition.
 
-   In addition, if you don't want to import the modules by ``viewcode``,
-   you can tell the location of the location of source code to ``viewcode``
-   using the :event:`viewcode-find-source` event.
+   To supply source without viewcode importing the module, use the
+   :event:`viewcode-find-source-info` or :event:`viewcode-find-source` event.
 
-   If :confval:`viewcode_follow_imported_members` is enabled,
-   you will also need to resolve imported attributes
-   using the :event:`viewcode-follow-imported` event.
+   If :confval:`viewcode_follow_imported_members` is enabled, also supply object
+   locations through :event:`viewcode-resolve-source` or
+   :event:`viewcode-follow-imported` to avoid runtime imports during resolution.
+   Other extensions, such as :mod:`sphinx.ext.autodoc`, may still import modules
+   independently.
 
 This extension works only on HTML related builders like ``html``,
 ``applehelp``, ``devhelp``, ``htmlhelp``, ``qthelp`` and so on except
@@ -46,9 +46,15 @@ Configuration
    :type: :code-py:`bool`
    :default: :code-py:`True`
 
-   If this is ``True``, viewcode extension will emit
-   :event:`viewcode-follow-imported` event to resolve the name of the module
-   by other extensions.
+   If this is ``True``, viewcode resolves Python object descriptions to their
+   implementation module and source name. It first emits
+   :event:`viewcode-resolve-source`, then :event:`viewcode-follow-imported` if
+   no location was supplied, and finally uses runtime inspection if neither
+   event resolves the object.
+
+   If this is ``False``, viewcode uses the module and name from the description
+   directly. Explicit requests made with :func:`make_source_link` always use
+   the supplied source identity without following imported members.
 
    .. versionadded:: 1.3
 
@@ -97,6 +103,12 @@ Configuration
    to a tuple of its type, the start line number, and the end line number.
    The type should be one of "class", "def", or "other".
 
+   Return ``None`` to defer to another handler or built-in source acquisition.
+   The first non-``None`` result is used. This event runs only if
+   :event:`viewcode-find-source-info` did not supply source. Both events share
+   the snapshot consistency and selected-range validation requirements described
+   under :event:`viewcode-find-source-info`.
+
    :param app: The Sphinx application object.
    :param modname: The name of the module to find source code for.
 
@@ -104,8 +116,245 @@ Configuration
 
    .. versionadded:: 1.8
 
-   Find the name of the original module for an attribute.
+   Return the name of the original module for an attribute, or ``None`` to
+   defer to another handler or runtime resolution. The first non-``None``
+   result is used. This event runs only when
+   :confval:`viewcode_follow_imported_members` is enabled and
+   :event:`viewcode-resolve-source` did not supply a location.
+
+   The result changes only the module; the documented attribute name is retained.
+   To change the source name as well, use :event:`viewcode-resolve-source`.
 
    :param app: The Sphinx application object.
    :param modname: The name of the module that the attribute belongs to.
    :param attribute: The name of the member to follow.
+
+Source requests and build behavior
+----------------------------------
+
+.. versionchanged:: 9.3
+
+   Source pages are generated for successful object links and explicit
+   whole-module requests. Merely analyzing a module does not publish a page.
+   Unavailable modules do not appear in the source overview or breadcrumbs.
+
+Viewcode keeps each document's references independently. If the same definition
+is documented more than once, its source page contains one ``[docs]`` backlink,
+chosen by sorting the actual ``(document name, target ID)`` destinations.
+Only requests visible under the current builder's :rst:dir:`only` conditions
+contribute to source pages. A source link can have no backlink if its target
+is hidden or the description uses ``:no-index:``.
+
+Imported and inherited members use their implementation's source identity,
+which may differ from the name used in the documentation. Standard callable
+wrappers are followed through ``__wrapped__`` to the original definition.
+Wrapper discovery uses explicitly present metadata and stops at cycles or
+excessively long chains. Attributes manufactured solely through dynamic lookup
+are not treated as wrapper metadata.
+For repeated definitions, viewcode uses the class or function's source line
+to locate the implementation. If the line is unavailable or out of date
+and multiple definitions still match, viewcode omits the link.
+Other named exports can use matching source tags from their implementation
+module.
+Properties prefer their getter, then their setter or deleter when no getter
+exists. Cached properties use their underlying function. Additional occurrences
+of a definition, such as a property's getter and setter, can have line-suffixed
+source fragments. The last definition keeps the original fragment.
+
+Source pages are regenerated on each supported HTML build, including incremental
+builds. Viewcode records known source files as document dependencies.
+If a source link changes, viewcode requests that its document be written
+even when building selected files. For example, removing a function from a
+module removes its source link when building a sibling document. Viewcode
+keeps a record of these links per output directory in the doctree cache.
+For modules imported from a ZIP file, the archive is the file dependency.
+
+Viewcode queries source providers and resolves live Python objects again on
+subsequent builds. It reuses analysis when the source is unchanged. A process
+running multiple builds keeps Python's imported modules. Editing a re-export
+on disk does not replace an already imported object. Start a fresh process
+to pick up such changes, or supply current bindings through
+:event:`viewcode-resolve-source`.
+
+Viewcode uses :confval:`highlight_options` for the requested lexer. To keep
+line numbers and links aligned with the file, source pages always disable
+``stripnl`` and ``stripall``. Ordinary code blocks keep their configured
+behavior. Custom highlighters must preserve the source lines inside the
+HTML ``<pre>`` element.
+
+Viewcode caches raw syntax highlighting under the
+doctree directory for the standard Python and text highlighting paths, including
+declarative theme styles. Current anchors, backlinks, page-context callbacks,
+templates and output writes are always regenerated. Custom highlighting code
+continues to run normally. Viewcode skips reuse for custom lexer options
+other than an integer ``tabsize`` and does not cache the result of a lexer
+retry. Missing or invalid cache entries are recomputed automatically.
+
+When a module loses its last request, it disappears from the current source
+overview. Like other generated HTML pages, old files may remain in the output
+directory. Use a clean output directory before publishing to avoid distributing
+obsolete source files. Keep generated pages separate from :confval:`html_extra_path`
+and other extensions' pages.
+
+The EPUB builder omits retired viewcode pages from the archive, including
+when :confval:`viewcode_enable_epub` is turned off. Start with a clean output
+directory when upgrading from a version that did not mark generated pages.
+
+Extension interfaces
+--------------------
+
+.. versionadded:: 9.3
+
+.. py:type:: SourceTag
+
+   A tuple ``(kind, first_line, last_line)``. The kind is ``'class'``, ``'def'``,
+   or ``'other'``. Lines are one-based and inclusive. Tag names are source
+   identities and may include aliases supplied by the extension.
+
+.. autoclass:: sphinx.ext.viewcode.SourceInfo
+   :members: code, tags, filename, lexer
+
+   :param code: Complete source text, already decoded.
+   :param tags: Mapping of source names to :class:`SourceTag` tuples.
+   :param filename: Optional source dependency, absolute or relative to the
+      documentation source directory. It need not be importable.
+   :param lexer: Optional lexer registered with Sphinx or Pygments.
+
+.. autoclass:: sphinx.ext.viewcode.SourceLocation
+   :members: module, fullname
+
+   :param module: Module containing the implementation.
+   :param fullname: Source-tag name within that module.
+
+.. py:class:: viewcode_anchor
+
+   A pending source-link node. Use :func:`make_source_link` to register a
+   request and obtain a node rather than constructing one directly.
+
+.. autofunction:: sphinx.ext.viewcode.make_source_link
+
+   Use while reading the owning document, for example from a directive or a
+   ``doctree-read`` handler. Insert the returned node into that document
+   before :event:`doctree-read` finishes. Viewcode collects attached nodes
+   after the event. Discarding the node leaves no request.
+   ``fullname=None`` requests the complete module, including modules without
+   object tags. For object links, ``target_id`` may identify an existing
+   documentation target; it must not be a guessed Python object name.
+   Whole-module requests do not take an object target.
+
+.. autofunction:: sphinx.ext.viewcode.get_source_pages
+
+   Call from ``write-started`` or a later event, after requests are finalized.
+   The returned dictionary maps module names to logical pages such as
+   ``'_modules/package/core'``. It is independent of viewcode's internal state
+   and is empty for unsupported builders. Calling before finalization raises
+   :class:`~sphinx.errors.ExtensionError`.
+
+.. event:: viewcode-find-source-info (app, modname)
+
+   .. versionadded:: 9.3
+
+   Supply a :class:`SourceInfo`, or return ``None`` to defer. This event takes
+   precedence over :event:`viewcode-find-source`, whose existing two-item return
+   tuple is unchanged. If neither event supplies source, viewcode uses Python
+   source acquisition.
+
+   Tag names, kinds and coordinate structure are checked when accepting a
+   snapshot. File-relative ranges and nesting are checked for the definitions
+   selected for source output, before HTML pages are written. Unused tags may
+   therefore have unavailable or out-of-file coordinates without preventing
+   valid links from being generated. Selected ranges must be positive, ordered
+   and start within the source; an end beyond it is clipped to its last line.
+   Whole-module requests without definition blocks do not require unused tags
+   to be renderable.
+
+   Coordinates count physical lines starting at one. LF, CRLF and CR each
+   mark one line ending. A final line ending does not add another line.
+   Empty source counts as one empty line. Form feeds and Unicode line
+   separators within a line are preserved.
+
+   Both source events describe a complete, consistent module snapshot during
+   a build. Viewcode copies tag mappings and caches successes and failures in
+   each reader process for that build. Providers must not depend on being called
+   once per object or on a particular current document: a later incremental
+   build can acquire source before documents are read. Prepare provider data by
+   ``builder-inited``. Subsequent builds retry acquisition, including previously
+   unavailable modules. Providers with their own caches must refresh those
+   caches when their input changes.
+
+   Conflicting successful snapshots returned by parallel readers raise
+   :class:`~sphinx.errors.ExtensionError` after readers have joined. A successful
+   snapshot takes precedence over an unavailable result.
+
+.. event:: viewcode-resolve-source (app, modname, fullname)
+
+   .. versionadded:: 9.3
+
+   Return a :class:`SourceLocation` to identify both the implementation module
+   and its source-tag name, or ``None`` to defer. This event runs only when
+   :confval:`viewcode_follow_imported_members` is enabled. It precedes
+   :event:`viewcode-follow-imported`; a result from the older event continues
+   to change only the module and retains the documented member name. Runtime
+   resolution follows when neither event supplies a result.
+
+   Resolution results are reused within each reader process during a build,
+   including unsuccessful lookups, and are refreshed on subsequent builds.
+   Handlers must return consistent locations for the same documented object
+   during a build. The parent process uses results from parallel readers;
+   conflicting bindings, including available versus unavailable objects, raise
+   :class:`~sphinx.errors.ExtensionError` after readers have joined.
+
+For example, an extension can publish a non-importable example file without
+inventing a documented object or modifying viewcode's analysis cache:
+
+.. code-block:: python
+
+   from docutils import nodes
+   from sphinx.ext.viewcode import SourceInfo, make_source_link
+
+   def find_example_source(app, modname):
+       if modname == 'examples.demo':
+           filename = app.srcdir / 'examples' / 'demo.py'
+           return SourceInfo(
+               filename.read_text(encoding='utf8'), {}, filename, 'python'
+           )
+       return None
+
+   def add_example_link(app, doctree):
+       if app.env.docname == 'examples':
+           paragraph = nodes.paragraph()
+           paragraph += make_source_link(app, 'examples.demo')
+           doctree += paragraph
+
+   def setup(app):
+       app.setup_extension('sphinx.ext.viewcode')
+       app.connect('viewcode-find-source-info', find_example_source)
+       app.connect('doctree-read', add_example_link)
+       return {'parallel_read_safe': True}
+
+To use non-importable source with Python object descriptions, also supply a
+:class:`SourceLocation` through :event:`viewcode-resolve-source`, or disable
+imported-member following when documented and source identities already match.
+Non-Python providers can select a registered lexer using ``SourceInfo.lexer``.
+
+Migrating private integrations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. versionchanged:: 9.3
+
+   The private ``env._viewcode_modules`` tuple cache has been replaced. Its
+   representation and mutation hooks are not retained. Existing saved build
+   environments are invalidated automatically.
+
+Extensions that wrote tuples to request whole-module pages should supply source
+through the source events and insert nodes from :func:`make_source_link` while
+reading the document. Constructing a raw ``viewcode_anchor`` alone does not
+register publication. Source-menu extensions should query
+:func:`get_source_pages` instead of interpreting cache membership.
+
+Workarounds that discard empty cache entries or replace a module-wide backlink
+namespace should be removed: publication follows explicit requests, and each
+backlink retains its actual documentation target. Keep using the existing
+source events for alias tags, or use :event:`viewcode-resolve-source` when the
+source name differs from the documented name. Private function monkeypatches
+and vendored collectors must be reviewed against these lifecycle changes.

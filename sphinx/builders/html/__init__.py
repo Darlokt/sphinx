@@ -36,7 +36,7 @@ from sphinx.domains import Index, IndexEntry
 from sphinx.environment.adapters.asset import ImageAdapter
 from sphinx.environment.adapters.indexentries import IndexEntries
 from sphinx.environment.adapters.toctree import document_toc, global_toctree_for_doc
-from sphinx.errors import ConfigError, ThemeError
+from sphinx.errors import ConfigError, ExtensionError, ThemeError
 from sphinx.highlighting import PygmentsBridge
 from sphinx.locale import _, __
 from sphinx.search import js_index
@@ -692,9 +692,26 @@ class StandaloneHTMLBuilder(Builder):
         self.write_domain_indices()
 
     def gen_pages_from_extensions(self) -> None:
-        # pages from extensions
+        # Distinct page names can map to the same file, e.g. in dirhtml.
+        destinations: dict[Path, tuple[str, bool]] = {}
         for pagelist in self.events.emit('html-collect-pages'):
             for pagename, context, template in pagelist:
+                path = self.get_output_path(pagename).resolve()
+                exclusive = context.get('html_exclusive_page') is True
+                previous = destinations.get(path)
+                if previous is not None and (exclusive or previous[1]):
+                    msg = __('Extension pages %r and %r both write to %s') % (
+                        previous[0],
+                        pagename,
+                        path,
+                    )
+                    raise ExtensionError(msg)
+                if exclusive and self._is_extra_file(path):
+                    msg = __(
+                        'Extension page %r would overwrite an extra file at %s'
+                    ) % (pagename, path)
+                    raise ExtensionError(msg)
+                destinations[path] = pagename, exclusive
                 self.handle_page(pagename, context, template)
 
     @progress_message(__('writing additional pages'))
@@ -931,6 +948,27 @@ class StandaloneHTMLBuilder(Builder):
                 self.copy_html_favicon()
         except OSError as err:
             logger.warning(__('cannot copy static file %r'), err)
+
+    def _is_extra_file(self, path: Path) -> bool:
+        """Check whether html_extra_path supplies this output file."""
+        if not self.config.html_extra_path:
+            return False
+        outdir = self.outdir.resolve()
+        if not path.is_relative_to(outdir):
+            return False
+        relative = path.relative_to(outdir)
+        for entry in self.config.html_extra_path:
+            source = self.confdir / entry
+            if source.is_file():
+                if relative == Path(source.name):
+                    return True
+            elif (source / relative).is_file():
+                excluded = Matcher(self.config.exclude_patterns)
+                if not any(
+                    excluded(p.as_posix()) for p in (relative, *relative.parents)
+                ):
+                    return True
+        return False
 
     def copy_extra_files(self) -> None:
         """Copy html_extra_path files."""
@@ -1206,7 +1244,7 @@ class StandaloneHTMLBuilder(Builder):
             ctx['css_files'] = sorted(css_files, key=lambda css: css.priority)
 
         try:
-            output = self.templates.render(templatename, ctx)
+            output = self._render_page(templatename, ctx)
         except UnicodeError:
             logger.warning(
                 __(
@@ -1255,6 +1293,9 @@ class StandaloneHTMLBuilder(Builder):
             source_file_path = self._sources_dir / sourcename
             source_file_path.parent.mkdir(parents=True, exist_ok=True)
             copyfile(self.env.doc2path(pagename), source_file_path, force=True)
+
+    def _render_page(self, templatename: str, ctx: dict[str, Any]) -> str:
+        return self.templates.render(templatename, ctx)
 
     def update_page_context(
         self, pagename: str, templatename: str, ctx: dict[str, Any], event_arg: Any

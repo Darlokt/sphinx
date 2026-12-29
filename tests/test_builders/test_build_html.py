@@ -20,7 +20,7 @@ from sphinx.builders.html import (
     validate_html_extra_path,
     validate_html_static_path,
 )
-from sphinx.errors import ConfigError
+from sphinx.errors import ConfigError, ExtensionError
 from sphinx.testing.util import etree_parse
 from sphinx.util.docutils import _get_settings, new_document
 from sphinx.util.inventory import InventoryFile, _InventoryItem
@@ -856,3 +856,44 @@ def test_html_admonition_collapse(app: SphinxTestApp) -> None:
         r'.//details[@class="admonition hint"]',
         _create_check('This hint is collapsible, but initially closed.', False),
     )
+
+
+@pytest.mark.sphinx('dirhtml', testroot='basic', srcdir='collector-path-conflict')
+@pytest.mark.parametrize('exclusive', ['first', 'second', None])
+def test_html_collector_collision(app: SphinxTestApp, exclusive: str | None) -> None:
+    first = {'body': 'First', 'html_exclusive_page': exclusive == 'first'}
+    second = {'body': 'Second', 'html_exclusive_page': exclusive == 'second'}
+    app.connect('html-collect-pages', lambda _app: [('virtual', first, 'page.html')])
+    app.connect(
+        'html-collect-pages', lambda _app: [('virtual/index', second, 'page.html')]
+    )
+    page = app.outdir / 'virtual/index.html'
+    if exclusive is None:
+        app.build()
+        assert 'Second' in page.read_text()
+    else:
+        with pytest.raises(ExtensionError, match=r'Extension pages .* both write to'):
+            app.build()
+        assert 'First' in page.read_text()
+        assert 'Second' not in page.read_text()
+
+
+@pytest.mark.sphinx('html', testroot='basic', srcdir='collector-extra-conflict')
+def test_html_collector_extra_collision(app: SphinxTestApp) -> None:
+    extra = app.srcdir / 'assets/pages'
+    extra.mkdir(parents=True)
+    (extra / 'page.html').write_bytes(b'Extra')
+    app.config.html_extra_path = ['assets']
+    app.connect(
+        'html-collect-pages',
+        lambda _app: [
+            (
+                'pages/page',
+                {'body': 'Collector', 'html_exclusive_page': True},
+                'page.html',
+            )
+        ],
+    )
+    with pytest.raises(ExtensionError, match='would overwrite an extra file'):
+        app.build()
+    assert (app.outdir / 'pages/page.html').read_bytes() == b'Extra'

@@ -315,6 +315,11 @@ Here is a more detailed list of these events.
    .. versionchanged:: 1.3
       The handlers' return value is now used.
 
+   .. versionchanged:: 9.3
+      Builds targeting individual source files also write the documents
+      returned by this event. Only return documents whose output depends
+      on the update.
+
 .. event:: env-get-updated (app, env)
 
    :param app: :class:`.Sphinx`
@@ -376,6 +381,18 @@ These events are emitted by specific builders.
    You can add pages to write by returning an iterable from this event.
 
    .. versionadded:: 1.0
+
+   .. versionchanged:: 9.3
+
+      Set ``html_exclusive_page`` to ``True`` in a page's context to report
+      an error if another collected page has the same output path or the page
+      would overwrite a file supplied through :confval:`html_extra_path`.
+
+      When returning a complete set of pages on every build, set
+      ``epub_current_build_only`` to ``True`` in each page's context to omit
+      retired pages from future EPUB archives. The EPUB builder marks the
+      generated XHTML with a trailing comment. Other builders ignore this key.
+      Leave it unset for collectors that only return changed pages.
 
 .. event:: html-page-context (app, pagename, templatename, context, doctree)
 

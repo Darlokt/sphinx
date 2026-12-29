@@ -17,8 +17,9 @@ from sphinx.builders.epub3 import _XML_NAME_PATTERN
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from typing import Self
+    from typing import Any, Self
 
+    from sphinx.application import Sphinx
     from sphinx.testing.util import SphinxTestApp
 
 
@@ -684,3 +685,39 @@ def test_epub_spine_idref_consistency(app: SphinxTestApp) -> None:
     # Note: Some EPUBs may intentionally reference the same file multiple times,
     # so this is logged as informational rather than a strict error
     assert len(duplicated_hrefs) == 0
+
+
+@pytest.mark.sphinx(
+    'epub',
+    testroot='basic',
+    srcdir='epub-page-membership',
+    confoverrides={'epub_guide': [('toc', 'nav.xhtml', 'Use Navigation')]},
+)
+def test_epub_page_membership(app: SphinxTestApp) -> None:
+    def pages(_app: Sphinx) -> list[tuple[str, dict[str, Any], str]]:
+        return [
+            (
+                'transient',
+                {'body': 'Source', 'epub_current_build_only': True},
+                'page.html',
+            ),
+            ('durable', {'body': 'Other'}, 'page.html'),
+        ]
+
+    listener = app.connect('html-collect-pages', pages)
+    app.build()
+    app.disconnect(listener)
+    # A configured extra file can even be an exact copy of a previous page.
+    extra = app.srcdir / 'extra'
+    extra.mkdir()
+    (extra / 'copy.xhtml').write_bytes((app.outdir / 'transient.xhtml').read_bytes())
+    app.config.html_extra_path = ['extra']
+    (app.outdir / '.buildinfo.bak').touch()
+    app.build()
+    opf = (app.outdir / 'content.opf').read_text()
+    assert 'href="nav.xhtml"' in opf
+    assert 'Use Navigation' in opf
+    assert 'href="transient.xhtml"' not in opf
+    assert 'href="copy.xhtml"' in opf
+    assert 'href="durable.xhtml"' in opf
+    assert 'unknown mimetype' not in app.warning.getvalue()
