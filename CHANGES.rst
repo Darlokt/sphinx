@@ -58,6 +58,8 @@ Bugs fixed
   the spine, and write documents replacing them during targeted builds.
   Match source backlinks to the IDs in the generated XHTML.
   Rebuild when ``viewcode_enable_epub`` changes.
+* EPUB: Resolve equivalent ``epub_guide`` URIs to a single archive member
+  and reject guide paths outside the output directory.
 
 * #13303: viewcode: Apply ``highlight_options`` to source pages while
   preserving source line positions. Avoid caching recovered highlighting

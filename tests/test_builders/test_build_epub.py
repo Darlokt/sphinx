@@ -14,7 +14,9 @@ from zipfile import ZipFile
 
 import pytest
 
+from sphinx.builders._epub_base import _guide_file
 from sphinx.builders.epub3 import _XML_NAME_PATTERN
+from sphinx.errors import ConfigError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -789,3 +791,43 @@ def test_epub_page_navigation(app: SphinxTestApp, scope: str) -> None:
         ids = {item.get('id') for item in opf.find('./idpf:manifest')}
         assert all(item.get('idref') in ids for item in opf.find('./idpf:spine'))
         assert opf.find('./idpf:guide/idpf:reference').get('href') == 'index.xhtml'
+
+
+@pytest.mark.sphinx('epub', testroot='basic', srcdir='epub-guide-navigation')
+@pytest.mark.parametrize('uri', ['./nav.xhtml', 'nav.xhtml?mode=1', '%6eav.xhtml#toc'])
+def test_epub_guide_navigation(app: SphinxTestApp, uri: str) -> None:
+    app.config.epub_guide = [('toc', uri, 'Navigation')]
+    app.build()
+
+    with ZipFile(app.outdir / f'{app.config.epub_basename}.epub') as book:
+        assert book.namelist().count('nav.xhtml') == 1
+        opf = EPUBElementTree.fromstring(book.read('content.opf'))
+        assert opf.find('./idpf:guide/idpf:reference').get('href') == uri
+
+
+@pytest.mark.parametrize(
+    'uri',
+    [
+        '%2e%2e/other.xhtml',
+        '%2fother.xhtml',
+        'C:/other.xhtml',
+        'https://example.org/navigation.xhtml',
+        'invalid%00.xhtml',
+        '#fragment',
+    ],
+)
+def test_epub_guide_requires_local_path(tmp_path: Path, uri: str) -> None:
+    with pytest.raises(ConfigError, match='epub_guide'):
+        _guide_file(uri, tmp_path)
+
+
+def test_epub_guide_symlink_outside_output(tmp_path: Path) -> None:
+    outdir = tmp_path / 'output'
+    outdir.mkdir()
+    try:
+        (outdir / 'alias').symlink_to(tmp_path, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f'Cannot create symlinks: {exc}')
+
+    with pytest.raises(ConfigError, match='epub_guide'):
+        _guide_file('alias/other.xhtml', outdir)
