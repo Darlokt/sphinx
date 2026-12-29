@@ -193,9 +193,6 @@ Extension interfaces
 .. autoclass:: sphinx.ext.viewcode.SourceLocation
    :members: module, fullname
 
-   :param module: Module containing the implementation.
-   :param fullname: Source-tag name within that module.
-
 .. autofunction:: sphinx.ext.viewcode.make_source_link
 
    Call this function from a directive or a :event:`doctree-read` handler.

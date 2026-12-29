@@ -48,10 +48,12 @@ logger = logging.getLogger(__name__)
 
 
 def _conditions(node: Element) -> tuple[str, ...]:
+    """Capture the enclosing only expressions for evaluation at publication time."""
     return tuple(parent['expr'] for parent in traverse_parent(node, addnodes.only))
 
 
 def doctree_read(app: Sphinx, doctree: Node) -> None:
+    """Attach a pending source link to each distinct Python signature."""
     for objnode in doctree.findall(addnodes.desc):
         if objnode.get('domain') != 'py':
             continue
@@ -79,6 +81,7 @@ class _CollectSourceLinks(SphinxTransform):
     default_priority = 881
 
     def apply(self, **kwargs: Any) -> None:
+        """Record attached requests and the dependencies of their implementations."""
         env = self.env
         for node in self.document.findall(viewcode_anchor):
             request: _Request | None = node.get('request')
@@ -115,6 +118,7 @@ class _CollectSourceLinks(SphinxTransform):
 def _note_dependencies(
     env: BuildEnvironment, docname: str, binding: _Resolved, snapshot: _Snapshot | None
 ) -> None:
+    """Track the files used to resolve the object and read its source."""
     dependencies = env.dependencies.setdefault(docname, set())
     for filename in binding.dependencies:
         if filename not in dependencies:
@@ -134,6 +138,7 @@ def env_get_outdated(
     changed: Set[str],
     removed: Set[str],
 ) -> list[str]:
+    """Start a new build while retaining saved requests for the read phase."""
     state = _state(env)
     state.fresh.clear()
     state.fresh_bindings.clear()
@@ -144,8 +149,11 @@ def env_get_outdated(
 def env_before_read_docs(
     app: Sphinx, env: BuildEnvironment, docnames: list[str]
 ) -> None:
-    # Only now has the builder combined all env-get-outdated results. A new
-    # read can retire a request whose input no longer exists.
+    """Check retained requests and schedule owners whose inputs changed.
+
+    Skip documents already scheduled for reading. Their new doctrees may
+    drop requests for source that no longer exists.
+    """
     state, run = _state(env), _run(app)
     previous = state.sources.copy()
     previous_bindings = state.bindings.copy()
@@ -179,6 +187,7 @@ def env_before_read_docs(
 
 
 def env_purge_doc(app: Sphinx, env: BuildEnvironment, docname: str) -> None:
+    """Remove the old requests when a document is deleted or reread."""
     _run(app).pending_rereads.discard(docname)
     _state(env).requests.pop(docname, None)
 
@@ -186,6 +195,10 @@ def env_purge_doc(app: Sphinx, env: BuildEnvironment, docname: str) -> None:
 def env_merge_info(
     app: Sphinx, env: BuildEnvironment, docnames: Set[str], other: BuildEnvironment
 ) -> None:
+    """Merge only the document owners assigned to this reader batch.
+
+    Record conflicts for reporting after the workers have joined.
+    """
     run = _run(app)
     state, incoming = _state(env), _state(other)
     modules: set[str] = set()
@@ -224,6 +237,7 @@ def env_merge_info(
 
 
 def _check_conflicts(run: _Run) -> None:
+    """Report incompatible bindings or source snapshots from parallel readers."""
     if run.binding_conflicts:
         raise ExtensionError(
             __('Conflicting viewcode source bindings in one build: %s')
@@ -242,8 +256,7 @@ def _check_conflicts(run: _Run) -> None:
 
 
 def _refresh_cancelled_reads(app: Sphinx, state: _State, run: _Run) -> None:
-    # A later env-before-read-docs listener can cancel a scheduled reread.
-    # Its saved doctree still owns the original requests.
+    """Refresh requests whose saved doctrees survived a cancelled reread."""
     for docname in sorted(run.pending_rereads):
         for request in state.requests.get(docname, ()):
             binding = _resolve(app, request)
@@ -253,7 +266,7 @@ def _refresh_cancelled_reads(app: Sphinx, state: _State, run: _Run) -> None:
 
 
 def _prune_state(state: _State) -> None:
-    # Hidden requests can become visible in another build using this environment.
+    """Keep analysis reachable from any request, including currently hidden ones."""
     keys = {
         request.source_key
         for requests in state.requests.values()
@@ -271,6 +284,7 @@ def _prune_state(state: _State) -> None:
 
 
 def env_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
+    """Finalize links and pages after merging readers and return owners to write."""
     from sphinx.builders.html import StandaloneHTMLBuilder
 
     state, run = _state(env), _run(app)
@@ -302,6 +316,7 @@ class ViewcodeAnchorTransform(SphinxPostTransform):
     default_priority = 100
 
     def run(self, **kwargs: Any) -> None:
+        """Replace planned anchors with links and discard unresolved anchors."""
         plan = _run(self.env._app).plan
         links = plan.links if plan is not None else {}
         for node in list(self.document.findall(viewcode_anchor)):

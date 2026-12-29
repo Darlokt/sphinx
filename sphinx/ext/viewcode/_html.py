@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 
 def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
+    """Highlight the complete source before inserting page-specific links."""
     language = snapshot.lexer or (
         app.config.highlight_language
         if app.config.highlight_language in {'default', 'none'}
@@ -48,6 +49,7 @@ def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
     path: Path | None = None
 
     def read(identity: str) -> str | None:
+        """Record the cache key for this build and look up its highlighted HTML."""
         nonlocal path
         directory = _highlight_cache_dir(app)
         if directory is None:
@@ -58,6 +60,7 @@ def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
         return _read_highlight(path, identity)
 
     def write(identity: str, body: str) -> None:
+        """Store a successful result at the path selected by the cache lookup."""
         if path is not None:
             _write_highlight(path, identity, body)
 
@@ -73,6 +76,7 @@ def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
 
 
 def _decorate_source(app: Sphinx, module: str, page: _Page, highlighted: str) -> str:
+    """Wrap selected ranges in source anchors and insert their backlinks."""
     before, opening, rest = highlighted.partition('<pre>')
     body, closing, after = rest.rpartition('</pre>')
     lines = body.removesuffix('\n').split('\n')
@@ -120,6 +124,7 @@ def _decorate_source(app: Sphinx, module: str, page: _Page, highlighted: str) ->
 
 
 def _module_index(app: Sphinx, modules: Mapping[str, str]) -> str:
+    """Nest each module under its nearest published ancestor."""
     children: dict[str, list[str]] = {'': []}
     for name in modules:
         parent = name.rpartition('.')[0]
@@ -128,6 +133,7 @@ def _module_index(app: Sphinx, modules: Mapping[str, str]) -> str:
         children.setdefault(parent, []).append(name)
 
     def render(parent: str) -> str:
+        """Render the immediate children and their nested module lists."""
         result = ['<ul>']
         for name in children.get(parent, []):
             uri = app.builder.get_relative_uri(_OVERVIEW_PAGE, modules[name])
@@ -144,6 +150,7 @@ def _module_index(app: Sphinx, modules: Mapping[str, str]) -> str:
 
 
 def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
+    """Yield the selected source pages and their overview in module name order."""
     modules = get_source_pages(app)
     run = _run(app)
     plan = run.plan

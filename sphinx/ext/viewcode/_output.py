@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 def _check_output_paths(builder: StandaloneHTMLBuilder, planned: set[str]) -> None:
+    """Reject source pages that would overwrite another planned output file."""
     paths = {
         builder.get_output_path(name).resolve(): name
         for name in builder.env.found_docs | builder.config.html_additional_pages.keys()
@@ -100,6 +101,7 @@ def _schedule_link_writes(
 
 
 def _links_path(app: Sphinx) -> Path:
+    """Locate the link record for this output directory, builder and file suffix."""
     # Different file suffixes can leave independent sets of documents on disk.
     builder = cast('StandaloneHTMLBuilder', app.builder)
     key = sha256(
@@ -113,12 +115,16 @@ def _links_path(app: Sphinx) -> Path:
 
 
 def _read_links(path: Path) -> dict[str, str] | None:
+    """Read delivered link signatures, returning None for a missing record.
+
+    An unreadable record may be the last evidence of a retired link. Fail
+    before writing any pages if its contents cannot be recovered.
+    """
     try:
         data = json.loads(path.read_text(encoding='utf8'))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
-        # The environment may have lost owners since this output was written.
         msg = __('Cannot read viewcode link record %s: %s')
         raise ExtensionError(msg % (path, exc)) from exc
     if not isinstance(data, dict) or not all(
@@ -129,6 +135,7 @@ def _read_links(path: Path) -> dict[str, str] | None:
 
 
 def _highlight_cache_dir(app: Sphinx) -> Path | None:
+    """Allow the highlighting cache only within the doctree directory."""
     directory = app.doctreedir / 'viewcode' / 'highlight-v1'
     try:
         if directory.resolve().is_relative_to(app.doctreedir.resolve()):
@@ -139,6 +146,7 @@ def _highlight_cache_dir(app: Sphinx) -> Path | None:
 
 
 def _read_highlight(path: Path, identity: str) -> str | None:
+    """Return verified HTML or a cache miss for stale or unreadable entries."""
     try:
         if path.is_symlink():
             return None
@@ -157,6 +165,7 @@ def _read_highlight(path: Path, identity: str) -> str | None:
 
 
 def _write_highlight(path: Path, identity: str, body: str) -> None:
+    """Save highlighted HTML and its checksum on a best-effort basis."""
     try:
         _write_json(
             path,
@@ -171,6 +180,7 @@ def _write_highlight(path: Path, identity: str, body: str) -> None:
 
 
 def _write_json(path: Path, data: Mapping[str, str]) -> None:
+    """Replace a JSON record only after its temporary file has been closed."""
     temporary: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +203,7 @@ def _write_json(path: Path, data: Mapping[str, str]) -> None:
 
 
 def _can_confirm_writes(app: Sphinx) -> bool:
+    """Check whether write failures or warnings prevent confirming delivery."""
     if app.builder._write_failed:
         return False
     if not app._warncount:
@@ -212,6 +223,7 @@ def _can_confirm_writes(app: Sphinx) -> bool:
 
 
 def build_finished(app: Sphinx, exception: Exception | None) -> None:
+    """Confirm pending links only after page collection and writing succeed."""
     run = _run(app)
     if exception is not None or app.statuscode or not run.collected:
         return
@@ -232,6 +244,7 @@ def build_finished(app: Sphinx, exception: Exception | None) -> None:
 
 
 def _prune_highlights(app: Sphinx) -> None:
+    """Remove unused highlighting entries after a successful build."""
     directory = _highlight_cache_dir(app)
     if directory is None:
         return

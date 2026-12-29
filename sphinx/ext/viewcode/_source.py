@@ -52,6 +52,7 @@ def _normalize(
     *,
     definitions: _DefinitionIndex | None = None,
 ) -> _Snapshot:
+    """Validate provider data and copy source tags into a pickleable snapshot."""
     _module_page(module)
     if not isinstance(info.code, str) or not isinstance(info.tags, Mapping):
         raise _source_error(module, __('expected source text and a tag mapping'))
@@ -89,6 +90,7 @@ def _normalize(
 
 
 def _acquire(app: Sphinx, module: str) -> _Snapshot | None:
+    """Look up a module once per reader, including unsuccessful lookups."""
     _run(app)
     state = _state(app.env)
     if module in state.fresh:
@@ -178,6 +180,7 @@ def _unwrap(value: object, modname: str, attribute: str) -> object | None:
 def _runtime_location(
     modname: str, attribute: str, paths: dict[str, Path]
 ) -> _Resolved | None:
+    """Locate a live Python implementation and record its import dependencies."""
     dependencies: set[Path] = set()
     value: Any
     try:
@@ -277,6 +280,7 @@ def _runtime_location(
 
 
 def _resolve(app: Sphinx, request: _Request) -> _Resolved | None:
+    """Reuse the reader binding for requests with the same source key."""
     key = request.source_key
     run = _run(app)
     state = _state(app.env)

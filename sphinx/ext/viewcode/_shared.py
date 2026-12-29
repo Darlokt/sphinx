@@ -29,6 +29,8 @@ type _Reference = tuple[str, _Request]
 
 
 class _Resolved(NamedTuple):
+    """An implementation name, optional location hints and lookup dependencies."""
+
     module: str
     fullname: str | None
     first_line: int | None = None
@@ -50,11 +52,14 @@ class _Request(NamedTuple):
 
     @property
     def source_key(self) -> _SourceKey:
+        """Identify requests that can share an implementation lookup."""
         return self.module, self.fullname, self.explicit
 
 
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
+    """Source text and tags owned by viewcode, with optional Python analysis."""
+
     code: str
     tags: dict[str, SourceTag]
     filename: Path | None
@@ -76,6 +81,8 @@ class _State:
 
 @dataclass
 class _Page:
+    """Selected source ranges and documentation targets for one module page."""
+
     snapshot: _Snapshot
     tags: dict[str, SourceTag] = field(default_factory=dict)
     backlinks: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -109,6 +116,7 @@ class _Run:
 
 
 def _state(env: BuildEnvironment) -> _State:
+    """Get or initialize the viewcode data saved in the build environment."""
     state: _State | None = getattr(env, '_viewcode_state', None)
     if state is None:
         state = _State()
@@ -139,6 +147,7 @@ def _run(app: Sphinx) -> _Run:
 
 @lru_cache(maxsize=512)
 def _module_page(module: str) -> str:
+    """Validate a dotted module name and return its logical source page."""
     parts = module.split('.')
     if '' in parts or any(c in module for c in '/\\\x00'):
         raise ExtensionError(__('Invalid viewcode module name: %r') % module)
@@ -146,15 +155,17 @@ def _module_page(module: str) -> str:
 
 
 def _plain_string(value: str) -> str:
-    # Preserve the underlying text even if a subclass customizes str().
+    """Copy the underlying text without invoking an overridden __str__ method."""
     return str.__str__(value)  # ruff: ignore[unnecessary-dunder-call]
 
 
 def _source_error(module: str, detail: str) -> ExtensionError:
+    """Identify the module whose source data failed validation."""
     return ExtensionError(__('Invalid viewcode source for %r: %s') % (module, detail))
 
 
 def is_supported_builder(builder: type[Builder], viewcode_enable_epub: bool) -> bool:
+    """Check whether viewcode can publish source pages for this builder."""
     return (
         builder.format == 'html'
         and builder.name != 'singlehtml'

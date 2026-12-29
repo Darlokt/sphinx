@@ -33,6 +33,7 @@ type _Definition = tuple[str, SourceTag]
 
 
 def _visible(tags: Tags, conditions: tuple[str, ...]) -> bool:
+    """Check enclosing only conditions using the current builder tags."""
     for expr in conditions:
         try:
             if not tags.eval_condition(expr):
@@ -45,6 +46,7 @@ def _visible(tags: Tags, conditions: tuple[str, ...]) -> bool:
 
 
 def _select_definition(binding: _Resolved, snapshot: _Snapshot) -> _Definition | None:
+    """Match a binding to a Python occurrence or a provider-supplied tag."""
     name = binding.fullname
     if name is None:
         return None
@@ -69,6 +71,7 @@ def _select_definition(binding: _Resolved, snapshot: _Snapshot) -> _Definition |
 
 
 def _source_line_count(code: str) -> int:
+    """Count physical lines after normalizing CRLF and CR line endings."""
     # Pygments normalizes CRLF and CR. Other separators, such as a form
     # feed in a comment, are part of the line and must survive decoration.
     code = code.replace('\r\n', '\n').replace('\r', '\n')
@@ -84,8 +87,8 @@ def _validated_ranges(
     stack: list[int] = []
 
     def source_order(item: _Definition) -> tuple[int, int, str]:
+        """Open enclosing ranges first when several start on the same line."""
         name, (_, start, end) = item
-        # The renderer opens blocks sharing a start line in this order.
         return start, -min(end, line_count), name
 
     for name, tag in sorted(tags.items(), key=source_order):
