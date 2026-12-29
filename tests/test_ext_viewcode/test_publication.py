@@ -3,32 +3,35 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import pytest
 
 from sphinx.errors import ExtensionError
-from sphinx.ext import viewcode
+from sphinx.ext.viewcode._publication import (
+    _build_publication_plan,
+    _select_definition,
+    _validated_ranges,
+)
+from sphinx.ext.viewcode._shared import _Request, _Resolved, _Snapshot, _State
 from sphinx.pycode import ModuleAnalyzer
 from sphinx.util.tags import Tags
 
+if TYPE_CHECKING:
+    from sphinx.ext.viewcode import SourceTag
+
 
 def test_plan_selects_a_visible_owner() -> None:
-    alias = viewcode._Request(
-        'api', 'alias', 'api.alias', target_conditions=('public',)
-    )
-    direct = viewcode._Request('impl', 'f', 'impl.f')
-    binding = viewcode._Resolved('impl', 'f')
-    state = viewcode._State(
+    alias = _Request('api', 'alias', 'api.alias', target_conditions=('public',))
+    direct = _Request('impl', 'f', 'impl.f')
+    binding = _Resolved('impl', 'f')
+    state = _State(
         requests={'other': {direct}, 'api': {alias}},
         bindings={direct.source_key: binding, alias.source_key: binding},
-        sources={
-            'impl': viewcode._Snapshot(
-                'def f(): pass', {'f': ('def', 1, 1)}, None, None
-            )
-        },
+        sources={'impl': _Snapshot('def f(): pass', {'f': ('def', 1, 1)}, None, None)},
     )
-    hidden = viewcode._build_publication_plan(state, Tags())
-    visible = viewcode._build_publication_plan(state, Tags(['public']))
+    hidden = _build_publication_plan(state, Tags())
+    visible = _build_publication_plan(state, Tags(['public']))
     assert (
         visible.links
         == hidden.links
@@ -42,22 +45,20 @@ def test_plan_selects_a_visible_owner() -> None:
 
 
 def test_plan_distinguishes_unused_and_whole_module_requests() -> None:
-    missing = viewcode._Request('demo', 'missing', None)
-    whole = viewcode._Request(
-        'demo', None, None, explicit=True, conditions=('include',)
-    )
-    state = viewcode._State(
+    missing = _Request('demo', 'missing', None)
+    whole = _Request('demo', None, None, explicit=True, conditions=('include',))
+    state = _State(
         requests={'api': {missing, whole}},
         bindings={
-            missing.source_key: viewcode._Resolved('demo', 'missing'),
-            whole.source_key: viewcode._Resolved('demo', None),
+            missing.source_key: _Resolved('demo', 'missing'),
+            whole.source_key: _Resolved('demo', None),
         },
-        sources={'demo': viewcode._Snapshot('text', {}, None, None)},
+        sources={'demo': _Snapshot('text', {}, None, None)},
     )
-    hidden = viewcode._build_publication_plan(state, Tags())
+    hidden = _build_publication_plan(state, Tags())
     assert not hidden.pages
     assert not hidden.links
-    visible = viewcode._build_publication_plan(state, Tags(['include']))
+    visible = _build_publication_plan(state, Tags(['include']))
     assert visible.links == {('api', whole): ('_modules/demo', '')}
     assert not visible.pages['demo'].tags
     assert not visible.pages['demo'].backlinks
@@ -66,16 +67,16 @@ def test_plan_distinguishes_unused_and_whole_module_requests() -> None:
 def test_plan_reserves_existing_source_fragments() -> None:
     code = 'def f(): pass\ndef f(): pass\n'
     definitions = ModuleAnalyzer.for_string(code, 'impl')._get_definition_index()
-    first = viewcode._Request('api', 'first', None)
-    last = viewcode._Request('api', 'last', 'last')
-    state = viewcode._State(
+    first = _Request('api', 'first', None)
+    last = _Request('api', 'last', 'last')
+    state = _State(
         requests={'api': {first, last}},
         bindings={
-            first.source_key: viewcode._Resolved('impl', 'f', first_line=1),
-            last.source_key: viewcode._Resolved('impl', 'f', first_line=2),
+            first.source_key: _Resolved('impl', 'f', first_line=1),
+            last.source_key: _Resolved('impl', 'f', first_line=2),
         },
         sources={
-            'impl': viewcode._Snapshot(
+            'impl': _Snapshot(
                 code,
                 {'f': ('def', 2, 2), 'f-L1': ('other', 1, 1)},
                 None,
@@ -84,7 +85,7 @@ def test_plan_reserves_existing_source_fragments() -> None:
             )
         },
     )
-    plan = viewcode._build_publication_plan(state, Tags())
+    plan = _build_publication_plan(state, Tags())
     assert plan.links['api', first] == ('_modules/impl', 'f-L1-2')
     assert plan.links['api', last] == ('_modules/impl', 'f')
     assert plan.pages['impl'].backlinks == {'f': ('api', 'last')}
@@ -94,20 +95,20 @@ def test_plan_reserves_existing_source_fragments() -> None:
 def test_viewcode_definition_kind() -> None:
     code = 'class Example: pass\ndef Example(): pass\n'
     analyzer = ModuleAnalyzer.for_string(code, 'example')
-    snapshot = viewcode._Snapshot(
+    snapshot = _Snapshot(
         code, {'Example': ('def', 2, 2)}, None, None, analyzer._get_definition_index()
     )
     # A static request keeps find_tags() semantics. Only a runtime class
     # identifies the earlier definition, even without a source line.
-    static = viewcode._Resolved('example', 'Example')
-    runtime = viewcode._Resolved('example', 'Example', kind='class')
-    assert viewcode._select_definition(static, snapshot) == ('Example', ('def', 2, 2))
-    assert viewcode._select_definition(runtime, snapshot) == (
+    static = _Resolved('example', 'Example')
+    runtime = _Resolved('example', 'Example', kind='class')
+    assert _select_definition(static, snapshot) == ('Example', ('def', 2, 2))
+    assert _select_definition(runtime, snapshot) == (
         'Example',
         ('class', 1, 1),
     )
     provider = replace(snapshot, definitions=None)
-    assert viewcode._select_definition(runtime, provider) == ('Example', ('def', 2, 2))
+    assert _select_definition(runtime, provider) == ('Example', ('def', 2, 2))
 
 
 @pytest.mark.parametrize(
@@ -136,11 +137,11 @@ def test_viewcode_definition_kind() -> None:
     ],
 )
 def test_viewcode_selected_ranges(
-    tags: dict[str, viewcode.SourceTag],
-    expected: list[tuple[str, viewcode.SourceTag]],
+    tags: dict[str, SourceTag],
+    expected: list[tuple[str, SourceTag]],
 ) -> None:
     before = tags.copy()
-    ranges = viewcode._validated_ranges('virtual', 'line\n' * 6, tags)
+    ranges = _validated_ranges('virtual', 'line\n' * 6, tags)
     assert tags == before
     assert list(ranges.items()) == expected
 
@@ -155,6 +156,6 @@ def test_viewcode_selected_ranges(
         {'first': ('def', 2, 1)},
     ],
 )
-def test_viewcode_invalid_selected_ranges(tags: dict[str, viewcode.SourceTag]) -> None:
+def test_viewcode_invalid_selected_ranges(tags: dict[str, SourceTag]) -> None:
     with pytest.raises(ExtensionError, match=r'Invalid viewcode source.*virtual'):
-        viewcode._validated_ranges('virtual', 'line\n' * 6, tags)
+        _validated_ranges('virtual', 'line\n' * 6, tags)
