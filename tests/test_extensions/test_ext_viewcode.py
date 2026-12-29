@@ -1532,7 +1532,12 @@ def test_viewcode_decorates_backlinks_with_builder_uris() -> None:
 
     app = cast(
         'Sphinx',
-        SimpleNamespace(builder=SimpleNamespace(get_relative_uri=relative_uri)),
+        SimpleNamespace(
+            builder=SimpleNamespace(
+                get_relative_uri=relative_uri,
+                _document_fragment=lambda docname, target: target,
+            )
+        ),
     )
     tags: dict[str, viewcode.SourceTag] = {
         'first<&"': ('def', 1, 1),

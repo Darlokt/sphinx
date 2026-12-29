@@ -1111,8 +1111,6 @@ def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
 
 
 def _decorate_source(app: Sphinx, module: str, page: _Page, highlighted: str) -> str:
-    from sphinx.builders._epub_base import EpubBuilder
-
     before, opening, rest = highlighted.partition('<pre>')
     body, closing, after = rest.rpartition('</pre>')
     lines = body.removesuffix('\n').split('\n')
@@ -1146,8 +1144,7 @@ def _decorate_source(app: Sphinx, module: str, page: _Page, highlighted: str) ->
                 docname, target = page.backlinks[name]
                 if docname not in uris:
                     uris[docname] = app.builder.get_relative_uri(pagename, docname)
-                if isinstance(app.builder, EpubBuilder):
-                    target = app.builder._document_fragment(docname, target)
+                target = app.builder._document_fragment(docname, target)
                 uri = uris[docname] + '#' + quote(target)
                 prefix += (
                     f'<a class="viewcode-back" href="{html.escape(uri, quote=True)}">'

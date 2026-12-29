@@ -197,6 +197,10 @@ class Builder:
             self.get_target_uri(to, typ),
         )
 
+    def _document_fragment(self, docname: str, target: str) -> str:
+        """Return the output ID for a link generated outside the document's doctree."""
+        return target
+
     def get_outdated_docs(self) -> str | Iterable[str]:
         """Return an iterable of output files that are outdated, or a string
         describing what an update build will build.
