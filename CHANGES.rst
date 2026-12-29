@@ -7,6 +7,11 @@ Dependencies
 Incompatible changes
 --------------------
 
+* viewcode: Source providers must supply consistent module snapshots during
+  a build. On incremental builds source and resolution callbacks can run
+  before any document is read. Prepare lookup data by ``builder-inited``
+  and use the module and member names supplied to the callback.
+
 Deprecated
 ----------
 
@@ -36,11 +41,9 @@ Bugs fixed
   and reject guide paths outside the output directory.
 * Builders: Honor explicit rewrite requests from ``env-updated`` when
   building selected source files.
-* #6651: viewcode: Keep each backlink’s documentation page and target ID
-  together when following imported members.
-* #14675: viewcode: Do not generate module pages or index entries when no
-  documented objects link to them.
-  Patch by Kilian Paul
+* #14675, #6651: viewcode: Generate pages and navigation from actual source
+  requests. Choose one visible documentation target per definition occurrence
+  for backlinks, including when several modules re-export the same object.
 
 * HTML: Detect collisions between exclusive extension pages and copied
   extra files even when exclusion patterns match the source directory.
@@ -54,6 +57,11 @@ Bugs fixed
 * viewcode: Escape virtual module names in page titles and breadcrumbs.
 * #13303: viewcode: Apply ``highlight_options`` to source pages while
   preserving source line positions.
+
+* viewcode: Respect ``only`` conditions for source links and backlinks.
+  Avoid refreshing obsolete source requests when rereading a document.
+* viewcode: Track ZIP archives as source dependencies and expose
+  ``get_source_pages()`` after planning.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

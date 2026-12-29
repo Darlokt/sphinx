@@ -86,6 +86,58 @@ Configuration
 
    .. versionadded:: 7.2
 
+Source requests and build behavior
+----------------------------------
+
+.. versionchanged:: 9.3
+
+   Source pages are generated for successful object links.
+   Merely analyzing a module does not publish a page.
+   Unavailable modules do not appear in the source overview or breadcrumbs.
+
+Viewcode keeps each document's references independently. If the same definition
+is documented more than once, its source page contains one ``[docs]`` backlink,
+chosen by sorting the actual ``(document name, target ID)`` destinations.
+Only requests visible under the current builder's :rst:dir:`only` conditions
+contribute to source pages. A source link can have no backlink if its target
+is hidden or the description uses ``:no-index:``.
+
+Incremental builds and publication
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a clean output directory before publishing to avoid distributing obsolete
+source files. When a module loses its last request, it disappears from the
+source overview, but old files can remain on disk. Keep generated pages
+separate from :confval:`html_extra_path` and other extensions' pages.
+
+The EPUB builder omits retired viewcode pages from the archive, including
+when :confval:`viewcode_enable_epub` is turned off. Start with a clean output
+directory when upgrading from a version that did not mark generated pages.
+
+Viewcode regenerates source pages on every supported HTML build. It records
+known source files as document dependencies. For modules imported from a ZIP
+file, the archive is the dependency.
+
+Syntax highlighting
+~~~~~~~~~~~~~~~~~~~
+
+Viewcode uses :confval:`highlight_options` for the requested lexer. To keep
+line numbers and links aligned with the file, source pages always disable
+``stripnl`` and ``stripall``. Ordinary code blocks keep their configured
+behavior. Custom highlighters must preserve the source lines inside the
+HTML ``<pre>`` element.
+
+Extension interfaces
+--------------------
+
+.. autofunction:: sphinx.ext.viewcode.get_source_pages
+
+.. versionchanged:: 9.3
+   Prepare provider data by :event:`builder-inited`. On incremental builds,
+   handlers can run before a document is active. Each reader reuses
+   successful and unsuccessful lookups within a build. Readers must agree
+   on bindings and module snapshots.
+
 .. event:: viewcode-find-source (app, modname)
 
    .. versionadded:: 1.8
@@ -109,12 +161,3 @@ Configuration
    :param app: The Sphinx application object.
    :param modname: The name of the module that the attribute belongs to.
    :param attribute: The name of the member to follow.
-
-Syntax highlighting
-~~~~~~~~~~~~~~~~~~~
-
-Viewcode uses :confval:`highlight_options` for the requested lexer. To keep
-line numbers and links aligned with the file, source pages always disable
-``stripnl`` and ``stripall``. Ordinary code blocks keep their configured
-behavior. Custom highlighters must preserve the source lines inside the
-HTML ``<pre>`` element.

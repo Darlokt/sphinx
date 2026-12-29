@@ -8,13 +8,11 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import quote
 
 from sphinx.errors import ExtensionError
-from sphinx.ext.viewcode._publication import _source_line_count, _validated_ranges
+from sphinx.ext.viewcode._publication import _source_line_count
 from sphinx.ext.viewcode._shared import (
     _OVERVIEW_PAGE,
     _module_page,
-    _Page,
-    _Snapshot,
-    is_supported_builder,
+    _run,
 )
 from sphinx.highlighting import _highlight_source_html
 from sphinx.locale import _, __
@@ -26,6 +24,26 @@ if TYPE_CHECKING:
 
     from sphinx.application import Sphinx
     from sphinx.builders.html import StandaloneHTMLBuilder
+    from sphinx.ext.viewcode._shared import (
+        _Page,
+        _Snapshot,
+    )
+
+
+def get_source_pages(app: Sphinx) -> dict[str, str]:
+    """Return the source pages planned for the current build.
+
+    Call from :event:`write-started` or later. The files need not exist yet.
+
+    :param app: Application whose current output is being queried.
+    :returns: A new dictionary mapping module names to logical page names,
+        ordered by module name. Unsupported builders return an empty dictionary.
+    :raises sphinx.errors.ExtensionError: If called before the plan is final.
+    """
+    run = _run(app)
+    if run.plan is None:
+        raise ExtensionError(__('Viewcode source pages have not been finalized'))
+    return {name: _module_page(name) for name in sorted(run.plan.pages)}
 
 
 def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
@@ -121,30 +139,11 @@ def _module_index(app: Sphinx, modules: Mapping[str, str]) -> str:
 
 def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
     """Yield the selected source pages and their overview in module name order."""
-    env = app.env
-    if not hasattr(env, '_viewcode_modules'):
-        return
-    if not is_supported_builder(env._builder_cls, env.config.viewcode_enable_epub):
-        return
+    modules = get_source_pages(app)
+    run = _run(app)
+    plan = run.plan
+    assert plan is not None
 
-    entries = getattr(env, '_viewcode_modules', {})
-    pages: dict[str, _Page] = {}
-    for module, entry in sorted(entries.items()):
-        if not entry or not entry[2]:
-            continue
-        code, tags, used = entry
-        page = _Page(_Snapshot(code, tags, None, None))
-        page.tags = _validated_ranges(module, code, {name: tags[name] for name in used})
-        for name, targets in used.items():
-            target = min(
-                ((doc, anchor) for doc, anchor in targets if anchor is not None),
-                default=None,
-            )
-            if target is not None:
-                page.backlinks[name] = target
-        pages[module] = page
-
-    modules = {module: _module_page(module) for module in pages}
     for module, pagename in status_iterator(
         modules.items(),
         __('highlighting module code... '),
@@ -168,7 +167,7 @@ def collect_pages(app: Sphinx) -> Iterator[tuple[str, dict[str, Any], str]]:
         })
         parents.reverse()
 
-        page = pages[module]
+        page = plan.pages[module]
         title = html.escape(module)
         highlighted = _highlight_source(app, page.snapshot)
         body = _('<h1>Source code for %s</h1>') % title

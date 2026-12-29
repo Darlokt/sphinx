@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import posixpath
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -11,28 +10,26 @@ from docutils.nodes import Element
 
 from sphinx import addnodes
 from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode._output import _check_output_paths
+from sphinx.ext.viewcode._publication import _build_publication_plan
 from sphinx.ext.viewcode._shared import (
-    OUTPUT_DIRNAME,
+    _OVERVIEW_PAGE,
+    _module_page,
+    _PublicationPlan,
+    _Request,
     _Run,
     _run,
     _state,
     is_supported_builder,
 )
-from sphinx.ext.viewcode._source import (
-    SourceInfo,
-    _acquire,
-    _normalize,
-    _resolve,
-    _runtime_location,
-)
+from sphinx.ext.viewcode._source import _acquire, _resolve
 from sphinx.locale import _, __
-from sphinx.pycode import ModuleAnalyzer
+from sphinx.transforms import SphinxTransform
 from sphinx.transforms.post_transforms import SphinxPostTransform
-from sphinx.util.nodes import make_refnode
+from sphinx.util.nodes import make_refnode, traverse_parent
 
 if TYPE_CHECKING:
     from collections.abc import Set
-    from pathlib import Path
     from typing import Any
 
     from docutils.nodes import Node
@@ -45,6 +42,78 @@ if TYPE_CHECKING:
         _SourceKey,
         _State,
     )
+
+
+class viewcode_anchor(Element):
+    """A pending source link, converted or removed during post-transforms."""
+
+
+def _pending_link(app: Sphinx, request: _Request) -> viewcode_anchor:
+    """Bind a pending source link to the document currently being read."""
+    docname = app.env.current_document.docname
+    if not docname or docname not in app.env.found_docs or _run(app).plan is not None:
+        raise ExtensionError(
+            __('Source links must be registered while reading their document')
+        )
+    return viewcode_anchor(request=request, refdoc=docname)
+
+
+def _conditions(node: Element) -> tuple[str, ...]:
+    """Capture the enclosing only expressions for evaluation at publication time."""
+    return tuple(parent['expr'] for parent in traverse_parent(node, addnodes.only))
+
+
+def doctree_read(app: Sphinx, doctree: Node) -> None:
+    """Attach a pending source link to each distinct Python signature."""
+    for objnode in doctree.findall(addnodes.desc):
+        if objnode.get('domain') != 'py':
+            continue
+        signatures = [
+            node for node in objnode if isinstance(node, addnodes.desc_signature)
+        ]
+        fallback_target_id = next(
+            (node['ids'][0] for node in signatures if node.get('ids')), None
+        )
+
+        names: set[tuple[str, str]] = set()
+        for node in signatures:
+            module, name = node.get('module'), node.get('fullname')
+            if not module or not name or (module, name) in names:
+                continue
+            names.add((module, name))
+            target_id = node['ids'][0] if node.get('ids') else fallback_target_id
+            node += _pending_link(app, _Request(module, name, target_id))
+
+
+class _CollectSourceLinks(SphinxTransform):
+    """Collect attached links after all doctree-read handlers have run."""
+
+    # DoctreeReadEvent (880) lets extensions attach or discard pending nodes.
+    default_priority = 881
+
+    def apply(self, **kwargs: Any) -> None:
+        """Record attached requests and the dependencies of their implementations."""
+        env = self.env
+        for node in self.document.findall(viewcode_anchor):
+            request: _Request | None = node.get('request')
+            if request is None:
+                continue
+
+            docname = node['refdoc']
+            target = (
+                self.document.ids.get(request.target_id) if request.target_id else None
+            )
+            request = request._replace(
+                conditions=_conditions(node),
+                target_conditions=_conditions(target) if target is not None else (),
+            )
+            node['request'] = request
+            _state(env).requests.setdefault(docname, set()).add(request)
+
+            binding = _resolve(env._app, request)
+            if binding is not None:
+                snapshot = _acquire(env._app, binding.module)
+                _note_dependencies(env, docname, binding, snapshot)
 
 
 def _note_dependencies(
@@ -215,156 +284,51 @@ def _prune_state(state: _State) -> None:
     state.fresh = modules
 
 
-class viewcode_anchor(Element):
-    """Node for viewcode anchors.
+def env_updated(app: Sphinx, env: BuildEnvironment) -> list[str]:
+    """Finalize links and pages after merging readers and return owners to write."""
+    from sphinx.builders.html import StandaloneHTMLBuilder
 
-    This node will be processed in the resolving phase.
-    For viewcode supported builders, they will be all converted to the anchors.
-    For not supported builders, they will be removed.
-    """
+    state, run = _state(env), _run(app)
+    _check_conflicts(run)
+    _refresh_cancelled_reads(app, state, run)
+    _prune_state(state)
 
+    if is_supported_builder(env._builder_cls, app.config.viewcode_enable_epub):
+        plan = _build_publication_plan(state, app.tags)
+    else:
+        plan = _PublicationPlan({}, {})
+    run.plan = plan
 
-def doctree_read(app: Sphinx, doctree: Node) -> None:
-    env = app.env
-    events = app.events
-    paths: dict[str, Path] = {}
-    if not hasattr(env, '_viewcode_modules'):
-        env._viewcode_modules = {}  # type: ignore[attr-defined]
-
-    def has_tag(modname: str, fullname: str, target_id: str | None) -> bool:
-        entry = env._viewcode_modules.get(modname, None)  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-        if entry is False:
-            return False
-
-        code_tags = events.emit_firstresult('viewcode-find-source', modname)
-        if code_tags is None:
-            try:
-                analyzer = ModuleAnalyzer.for_module(modname)
-                analyzer.find_tags()
-            except Exception:
-                env._viewcode_modules[modname] = False  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-                return False
-
-            code = analyzer.code
-            tags = analyzer.tags
-        else:
-            snapshot = _normalize(app.srcdir, modname, SourceInfo(*code_tags))
-            code, tags = snapshot.code, snapshot.tags
-
-        if entry is None or entry[0] != code:
-            entry = code, tags, {}
-            env._viewcode_modules[modname] = entry  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-        _, tags, used = entry
-        if fullname in tags:
-            # Two objects in one module can be documented under different
-            # imports. Each target belongs to the page that supplied it.
-            used.setdefault(fullname, set()).add((
-                env.current_document.docname,
-                target_id,
-            ))
-            return True
-
-        return False
-
-    for objnode in list(doctree.findall(addnodes.desc)):
-        if objnode.get('domain') != 'py':
-            continue
-        signatures = [
-            node for node in objnode if isinstance(node, addnodes.desc_signature)
-        ]
-        fallback_id = next(
-            (node['ids'][0] for node in signatures if node.get('ids')), None
-        )
-        names: set[str] = set()
-        for signode in signatures:
-            modname = signode.get('module')
-            fullname = signode.get('fullname')
-            if env.config.viewcode_follow_imported_members:
-                new_modname = events.emit_firstresult(
-                    'viewcode-follow-imported', modname, fullname
-                )
-                if not new_modname and modname and fullname:
-                    location = _runtime_location(modname, fullname, paths)
-                    new_modname = location.module if location else None
-                modname = new_modname
-            if not modname:
-                continue
-            target_id = signode['ids'][0] if signode.get('ids') else fallback_id
-            if not has_tag(modname, fullname, target_id):
-                continue
-            if fullname in names:
-                # only one link per name, please
-                continue
-            names.add(fullname)
-            pagename = posixpath.join(OUTPUT_DIRNAME, modname.replace('.', '/'))
-            signode += viewcode_anchor(
-                reftarget=pagename, refid=fullname, refdoc=env.current_document.docname
-            )
-
-
-def _merge_modules(
-    app: Sphinx, env: BuildEnvironment, docnames: Set[str], other: BuildEnvironment
-) -> None:
-    if not hasattr(other, '_viewcode_modules'):
-        return
-    # create a _viewcode_modules dict on the main environment
-    if not hasattr(env, '_viewcode_modules'):
-        env._viewcode_modules = {}  # type: ignore[attr-defined]
-    # now merge in the information from the subprocess
-    for modname, entry in other._viewcode_modules.items():  # ty: ignore[unresolved-attribute]
-        if modname not in env._viewcode_modules:  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-            env._viewcode_modules[modname] = entry  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-        else:
-            if env._viewcode_modules[modname]:  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-                used = env._viewcode_modules[modname][2]  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-                for fullname, targets in entry[2].items():
-                    used.setdefault(fullname, set()).update(targets)
-
-
-def _purge_modules(app: Sphinx, env: BuildEnvironment, docname: str) -> None:
-    modules = getattr(env, '_viewcode_modules', {})
-
-    for modname, entry in list(modules.items()):
-        if entry is False:
-            continue
-
-        _code, _tags, used = entry
-        for fullname, targets in list(used.items()):
-            remaining = {target for target in targets if target[0] != docname}
-            if remaining:
-                used[fullname] = remaining
-            else:
-                del used[fullname]
-
-        if len(used) == 0:
-            modules.pop(modname)
+    writes = run.pending_rereads.copy()
+    # Even when EPUB source pages are disabled, old links may need removal.
+    if isinstance(app.builder, StandaloneHTMLBuilder) and is_supported_builder(
+        env._builder_cls, viewcode_enable_epub=True
+    ):
+        if plan.pages:
+            planned = {_module_page(name) for name in plan.pages}
+            _check_output_paths(app.builder, planned | {_OVERVIEW_PAGE})
+    return sorted(writes)
 
 
 class ViewcodeAnchorTransform(SphinxPostTransform):
-    """Convert or remove viewcode_anchor nodes depends on builder."""
+    """Resolve pending requests against the finalized publication plan."""
 
     default_priority = 100
 
     def run(self, **kwargs: Any) -> None:
-        if is_supported_builder(
-            self.env._builder_cls, self.config.viewcode_enable_epub
-        ):
-            self.convert_viewcode_anchors()
-        else:
-            self.remove_viewcode_anchors()
+        """Replace planned anchors with links and discard unresolved anchors."""
+        plan = _run(self.env._app).plan
+        links = plan.links if plan is not None else {}
+        for node in list(self.document.findall(viewcode_anchor)):
+            request = node.get('request')
+            link = links.get((node['refdoc'], request)) if request is not None else None
+            if link is None:
+                node.parent.remove(node)
+                continue
 
-    def convert_viewcode_anchors(self) -> None:
-        for node in self.document.findall(viewcode_anchor):
-            anchor = nodes.inline('', _('[source]'), classes=['viewcode-link'])
+            page, fragment = link
+            inline = nodes.inline('', _('[source]'), classes=['viewcode-link'])
             refnode = make_refnode(
-                self.env._app.builder,
-                node['refdoc'],
-                node['reftarget'],
-                quote(node['refid']),
-                anchor,
+                self.env._app.builder, node['refdoc'], page, quote(fragment), inline
             )
             node.replace_self(refnode)
-
-    def remove_viewcode_anchors(self) -> None:
-        for node in list(self.document.findall(viewcode_anchor)):
-            node.parent.remove(node)

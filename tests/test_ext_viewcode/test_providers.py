@@ -10,11 +10,17 @@ import pytest
 from sphinx.errors import ExtensionError
 from sphinx.ext.viewcode import _source
 
+from tests.test_ext_viewcode._support import (
+    _check_source_links,
+    _write_api,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
     from sphinx.ext.viewcode import _shared
+    from sphinx.testing.util import SphinxTestApp
 
 
 pytestmark = pytest.mark.sphinx(testroot='ext-viewcode-rewrite')
@@ -66,3 +72,18 @@ def test_viewcode_provider_strings_are_pickleable(tmp_path: Path) -> None:
     assert snapshot.lexer == 'text'
     assert 'demo' in snapshot.tags
     assert pickle.loads(pickle.dumps(snapshot)) == snapshot
+
+
+def test_viewcode_legacy_events_keep_documented_names(app: SphinxTestApp) -> None:
+    _write_api(app, '.. py:function:: Public.method()\n   :module: facade\n')
+    app.connect('viewcode-follow-imported', lambda _app, _module, _fullname: 'virtual')
+    app.connect(
+        'viewcode-find-source',
+        lambda _app, _module: (
+            'def implementation(): pass\n',
+            {'Public.method': ('def', 1, 1)},
+        ),
+    )
+    app.build(force_all=True)
+    assert 'virtual.html#Public.method' in (app.outdir / 'zz-api.html').read_text()
+    _check_source_links(app)

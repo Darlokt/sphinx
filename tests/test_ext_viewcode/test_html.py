@@ -8,10 +8,13 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from sphinx.builders.dummy import DummyBuilder
+from sphinx.ext import viewcode
 from sphinx.ext.viewcode import _html, _shared
 
 from tests.test_ext_viewcode._support import (
     _ViewcodeHTML,
+    _write_api,
 )
 
 if TYPE_CHECKING:
@@ -20,6 +23,25 @@ if TYPE_CHECKING:
 
 
 pytestmark = pytest.mark.sphinx(testroot='ext-viewcode-rewrite')
+
+
+@pytest.mark.sphinx('dummy')
+def test_viewcode_html_format_without_output_paths(
+    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A builder can consume HTML without writing standalone files.
+    monkeypatch.setattr(DummyBuilder, 'format', 'html')
+    _write_api(app, 'No requests.\n')
+    app.build()
+    assert not viewcode.get_source_pages(app)
+    _write_api(app, '.. py:function:: f()\n   :module: preview\n')
+    app.connect('viewcode-follow-imported', lambda *_: 'preview')
+    app.connect(
+        'viewcode-find-source', lambda *_: ('def f(): pass', {'f': ('def', 1, 1)})
+    )
+    app.build()
+    assert viewcode.get_source_pages(app) == {'preview': '_modules/preview'}
+    assert not app.warning.getvalue()
 
 
 def test_viewcode_decorates_backlinks_with_builder_uris() -> None:

@@ -8,9 +8,7 @@ from typing import TYPE_CHECKING
 import pygments
 import pytest
 
-from sphinx._cli.util.errors import strip_escape_sequences
 from sphinx.builders.html import StandaloneHTMLBuilder
-from sphinx.ext.viewcode import _html
 from sphinx.util.parallel import parallel_available
 
 from tests.test_ext_viewcode._support import (
@@ -268,49 +266,6 @@ def test_viewcode_multiple_owners(app: SphinxTestApp) -> None:
     app.build()
     assert '../../zz-api.html#rewrite_example.core.Widget' in module.read_text()
     _check_source_links(app)
-
-
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode',
-    freshenv=True,
-    verbosity=1,
-)
-def test_collect_pages_ignores_unused_modules(app: SphinxTestApp) -> None:
-    code = 'def function():\n    pass\n'
-    tags = {'function': ('def', 1, 2)}
-    entries = {
-        'sample': (code, tags, {}),
-        'sample.child': (
-            code,
-            tags,
-            {'function': {('index', 'sample.child.function')}},
-        ),
-        'unavailable': False,
-    }
-    app.env._viewcode_modules = entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-    app.status.seek(0)
-    app.status.truncate()
-
-    pages = {
-        pagename: context for pagename, context, _template in _html.collect_pages(app)
-    }
-
-    assert set(pages) == {'_modules/sample/child', '_modules/index'}
-    assert pages['_modules/sample/child']['parents'] == [
-        {'link': '../index.html', 'title': 'Module code'}
-    ]
-
-    index_body = pages['_modules/index']['body']
-    assert '<a href="sample/child.html">sample.child</a>' in index_body
-    assert '<a href="sample.html">sample</a>' not in index_body
-    assert '<a href="unavailable.html">unavailable</a>' not in index_body
-
-    status = strip_escape_sequences(app.status.getvalue())
-    assert re.findall(r'highlighting module code\.\.\. .*', status) == [
-        'highlighting module code... [100%] sample.child'
-    ]
-    assert app.env._viewcode_modules is entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
 
 
 @pytest.mark.parametrize(
