@@ -138,6 +138,12 @@ Viewcode regenerates source pages on every supported HTML build. It records
 known source files as document dependencies. For modules imported from a ZIP
 file, the archive is the dependency.
 
+Viewcode queries source providers and resolves live Python objects again on
+subsequent builds. It reuses analysis when the source is unchanged. A process
+running multiple builds keeps Python's imported modules. Editing a re-export
+on disk does not replace an already imported object. Start a fresh process
+to pick up such changes.
+
 Syntax highlighting
 ~~~~~~~~~~~~~~~~~~~
 

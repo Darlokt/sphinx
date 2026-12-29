@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import importlib
+import pickle
 import sys
+from dataclasses import replace
+from functools import wraps
 from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
 import pytest
 
+from sphinx import pycode
 from sphinx.ext import viewcode
-from sphinx.ext.viewcode import _source
+from sphinx.ext.viewcode import _shared, _source
 from sphinx.pycode import ModuleAnalyzer
+from sphinx.pycode.parser import Parser
 from sphinx.util.inspect import safe_getattr
 
 from tests.test_ext_viewcode._support import (
@@ -20,6 +25,7 @@ from tests.test_ext_viewcode._support import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from typing import Any
 
     from sphinx.testing.util import SphinxTestApp
@@ -77,6 +83,84 @@ def test_viewcode_mock_call(
     assert not app.warning.getvalue()
     assert 'viewcode-link' not in (app.outdir / 'zz-api.html').read_text()
     assert not viewcode.get_source_pages(app)
+
+
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_refreshes_old_matrix_index(
+    app: SphinxTestApp,
+    make_app: Callable[..., SphinxTestApp],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    code = (
+        'def first(a, b):\n    return (\n        a\n        @ b\n    )\n\n'
+        'def second():\n    return 42\n'
+    )
+    filename = app.srcdir / 'rewrite_example/matrix.py'
+    filename.write_text(code)
+    _write_api(
+        app, '.. py:function:: first(a, b)\n   :module: rewrite_example.matrix\n'
+    )
+    app.build(force_all=True)
+    state = _shared._state(app.env)
+    snapshot = state.sources['rewrite_example.matrix']
+    assert snapshot is not None
+    assert snapshot.definitions is not None
+    old = replace(
+        snapshot.definitions.copy(),
+        version=(1, sys.implementation.name, sys.version_info[:2]),
+    )
+    old.occurrences['second'] = (('def', 4, 8),)
+    state.sources['rewrite_example.matrix'] = replace(
+        snapshot,
+        tags={**snapshot.tags, 'second': ('def', 4, 8)},
+        definitions=old,
+    )
+    (app.doctreedir / 'environment.pickle').write_bytes(pickle.dumps(app.env))
+    app.cleanup()
+    restored = make_app('html', srcdir=app.srcdir, builddir=app.doctreedir.parent)
+    restored.build()
+    refreshed = _shared._state(restored.env).sources['rewrite_example.matrix']
+    assert refreshed is not None
+    assert refreshed.definitions is not None
+    assert refreshed.definitions.find('second') == ('def', 7, 8)
+    assert refreshed.definitions.version == pycode._DEFINITION_INDEX_VERSION
+
+    def unexpected_parse(_parser: Parser) -> None:
+        pytest.fail('unchanged corrected index was reparsed')
+
+    monkeypatch.setattr(Parser, 'parse', unexpected_parse)
+    restored.build()
+    _check_source_links(restored)
+
+
+@pytest.mark.sphinx('html', freshenv=True)
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_reuses_analysis(
+    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_api(app, '.. autoattribute:: rewrite_example.Widget.value\n')
+    app.build(force_all=True)
+    parsed: list[str] = []
+    acquired: list[str] = []
+    parse = Parser.parse
+    get_source = ModuleAnalyzer.get_module_source
+
+    @wraps(parse)
+    def record_parse(self: Parser) -> None:
+        parsed.append(self.code)
+        parse(self)
+
+    @wraps(get_source)
+    def record_source(module: str) -> Any:
+        acquired.append(module)
+        return get_source(module)
+
+    monkeypatch.setattr(Parser, 'parse', record_parse)
+    monkeypatch.setattr(ModuleAnalyzer, 'get_module_source', record_source)
+    app.build()
+    assert 'rewrite_example.core' in acquired
+    assert parsed == []
+    _check_source_links(app)
 
 
 @pytest.mark.usefixtures('rollback_sysmodules')

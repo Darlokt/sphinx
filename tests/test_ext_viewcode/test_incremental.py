@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import importlib
+import subprocess
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
 
 from sphinx.ext import viewcode
 from sphinx.ext.viewcode import _collect, _shared
+from sphinx.util.parallel import parallel_available
 
 from tests.test_ext_viewcode._support import (
     _check_source_links,
@@ -98,6 +103,42 @@ def test_viewcode_cached_builder_switch(
     _check_source_links(restored)
 
 
+@pytest.mark.parametrize('parallel', [1, 2])
+@pytest.mark.sphinx('html', freshenv=True)
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_refreshes_saved_bindings(
+    app: SphinxTestApp,
+    make_app: Callable[..., SphinxTestApp],
+    monkeypatch: pytest.MonkeyPatch,
+    parallel: int,
+) -> None:
+    if parallel == 2 and not parallel_available:
+        pytest.skip('requires parallel readers')
+    app.parallel = parallel
+    module = ModuleType('facade')
+    core = importlib.import_module('rewrite_example.core')
+    module.__dict__['documented'] = core.helper
+    monkeypatch.setitem(sys.modules, 'facade', module)
+    _write_api(app, '.. py:function:: documented()\n   :module: facade\n')
+    app.build(force_all=True)
+    assert 'core.html#helper' in (app.outdir / 'zz-api.html').read_text()
+
+    module.__dict__['documented'] = object()
+    app.build()
+    assert 'viewcode-link' not in (app.outdir / 'zz-api.html').read_text()
+    assert not viewcode.get_source_pages(app)
+    assert (app.outdir / '_modules/rewrite_example/core.html').exists()
+
+    # Rehydrate the environment, including a previously unsuccessful binding.
+    restored = make_app(
+        'html', srcdir=app.srcdir, builddir=app.doctreedir.parent, parallel=parallel
+    )
+    module.__dict__['documented'] = core.decorated
+    restored.build()
+    assert 'core.html#decorated' in (restored.outdir / 'zz-api.html').read_text()
+    _check_source_links(restored)
+
+
 def test_viewcode_registers_distinct_dependencies(
     app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -116,3 +157,36 @@ def test_viewcode_registers_distinct_dependencies(
     _collect._note_dependencies(app.env, 'zz-api', binding, snapshot)
     assert calls == [filename]
     assert filename in app.env.dependencies['zz-api']
+
+
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_viewcode_import_refresh_boundary(app: SphinxTestApp) -> None:
+    facade = app.srcdir / 'example_facade.py'
+    facade.write_text('from rewrite_example.core import helper as f\n')
+    _write_api(app, '.. py:function:: f()\n   :module: example_facade\n')
+    output = app.outdir / 'zz-api.html'
+    app.build(force_all=True)
+    assert 'core.html#helper' in output.read_text()
+
+    # The host owns the lifetime of imported modules. A build must not
+    # execute their initialization code again.
+    facade.write_text('from rewrite_example.core import decorated as f\n')
+    app.build()
+    assert 'core.html#helper' in output.read_text()
+
+    subprocess.run(
+        [
+            sys.executable,
+            '-m',
+            'sphinx',
+            '-q',
+            '-W',
+            '-d',
+            app.doctreedir,
+            app.srcdir,
+            app.outdir,
+        ],
+        check=True,
+    )
+    assert 'core.html#decorated' in output.read_text()
+    _check_source_links(app)
