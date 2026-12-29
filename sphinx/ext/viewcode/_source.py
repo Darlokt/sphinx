@@ -8,7 +8,6 @@ import sys
 import tokenize
 import traceback
 from collections.abc import Mapping
-from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
 from types import ModuleType
@@ -16,8 +15,10 @@ from typing import TYPE_CHECKING, cast
 from zipimport import zipimporter
 
 from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode import SourceInfo, SourceLocation
 from sphinx.ext.viewcode._shared import (
     _module_page,
+    _plain_string,
     _Resolved,
     _run,
     _Snapshot,
@@ -30,12 +31,11 @@ from sphinx.util import logging
 from sphinx.util.inspect import safe_getattr
 
 if TYPE_CHECKING:
-    import os
     from typing import Any, Literal
 
     from sphinx.application import Sphinx
+    from sphinx.ext.viewcode import SourceTag
     from sphinx.ext.viewcode._shared import (
-        SourceTag,
         _Accessor,
         _Request,
     )
@@ -43,29 +43,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _MISSING = object()
-
-
-@dataclass(frozen=True, slots=True)
-class SourceInfo:
-    """A complete module source snapshot supplied by an extension.
-
-    :param code: Complete, decoded source text.
-    :param tags: Mapping of source names to :py:type:`SourceTag` tuples.
-        Viewcode copies the mapping when accepting the snapshot.
-    :param filename: Optional dependency, absolute or relative to the
-        documentation source directory.
-    :param lexer: Optional lexer registered with Sphinx or Pygments.
-    """
-
-    code: str
-    tags: Mapping[str, SourceTag]
-    filename: str | os.PathLike[str] | None = None
-    lexer: str | None = None
-
-
-def _plain_string(value: str) -> str:
-    """Copy the underlying text without invoking an overridden __str__ method."""
-    return str.__str__(value)  # ruff: ignore[unnecessary-dunder-call]
 
 
 def _normalize(
@@ -119,14 +96,19 @@ def _acquire(app: Sphinx, module: str) -> _Snapshot | None:
     if module in state.fresh:
         return state.sources[module]
 
-    legacy = app.events.emit_firstresult('viewcode-find-source', module)
-    info = None
-    if legacy is not None:
-        if not isinstance(legacy, tuple) or len(legacy) != 2:
-            raise _source_error(
-                module, __('expected (code, tags) from viewcode-find-source')
-            )
-        info = SourceInfo(*legacy)
+    info = app.events.emit_firstresult('viewcode-find-source-info', module)
+    if info is None:
+        legacy = app.events.emit_firstresult('viewcode-find-source', module)
+        if legacy is not None:
+            if not isinstance(legacy, tuple) or len(legacy) != 2:
+                raise _source_error(
+                    module, __('expected (code, tags) from viewcode-find-source')
+                )
+            info = SourceInfo(*legacy)
+    elif not isinstance(info, SourceInfo):
+        raise _source_error(
+            module, __('expected SourceInfo from viewcode-find-source-info')
+        )
 
     if info is None:
         snapshot = _analyze_module(app.srcdir, module, state.sources.get(module))
@@ -322,6 +304,23 @@ def _resolve_imported(
     app: Sphinx, request: _Request, paths: dict[str, Path]
 ) -> _Resolved | None:
     """Let providers identify the implementation before inspecting live objects."""
+    location = app.events.emit_firstresult(
+        'viewcode-resolve-source', request.module, request.fullname
+    )
+    if location is not None:
+        if (
+            not isinstance(location, SourceLocation)
+            or not isinstance(location.module, str)
+            or not isinstance(location.fullname, str)
+            or not location.fullname
+        ):
+            raise ExtensionError(
+                __('viewcode-resolve-source must return SourceLocation or None')
+            )
+        return _Resolved(
+            _plain_string(location.module), _plain_string(location.fullname)
+        )
+
     module = app.events.emit_firstresult(
         'viewcode-follow-imported', request.module, request.fullname
     )

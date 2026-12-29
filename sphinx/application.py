@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     )
     from sphinx.ext.autodoc._legacy_class_based._documenters import Documenter
     from sphinx.ext.todo import todo_node
+    from sphinx.ext.viewcode import SourceInfo, SourceLocation, SourceTag
     from sphinx.extension import Extension
     from sphinx.registry import (
         _MathsBlockRenderers,
@@ -765,7 +766,7 @@ class Sphinx:
         event: Literal['viewcode-find-source'],
         callback: Callable[
             [Sphinx, str],
-            tuple[str, dict[str, tuple[Literal['class', 'def', 'other'], int, int]]],
+            tuple[str, dict[str, SourceTag]] | None,
         ],
         priority: int = 500,
     ) -> int: ...
@@ -775,6 +776,22 @@ class Sphinx:
         self,
         event: Literal['viewcode-follow-imported'],
         callback: Callable[[Sphinx, str, str], str | None],
+        priority: int = 500,
+    ) -> int: ...
+
+    @overload
+    def connect(
+        self,
+        event: Literal['viewcode-find-source-info'],
+        callback: Callable[[Sphinx, str], SourceInfo | None],
+        priority: int = 500,
+    ) -> int: ...
+
+    @overload
+    def connect(
+        self,
+        event: Literal['viewcode-resolve-source'],
+        callback: Callable[[Sphinx, str, str], SourceLocation | None],
         priority: int = 500,
     ) -> int: ...
 

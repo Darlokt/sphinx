@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import quote
 
 from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode import get_source_pages
 from sphinx.ext.viewcode._publication import _source_line_count
 from sphinx.ext.viewcode._shared import (
     _OVERVIEW_PAGE,
@@ -28,22 +29,6 @@ if TYPE_CHECKING:
         _Page,
         _Snapshot,
     )
-
-
-def get_source_pages(app: Sphinx) -> dict[str, str]:
-    """Return the source pages planned for the current build.
-
-    Call from :event:`write-started` or later. The files need not exist yet.
-
-    :param app: Application whose current output is being queried.
-    :returns: A new dictionary mapping module names to logical page names,
-        ordered by module name. Unsupported builders return an empty dictionary.
-    :raises sphinx.errors.ExtensionError: If called before the plan is final.
-    """
-    run = _run(app)
-    if run.plan is None:
-        raise ExtensionError(__('Viewcode source pages have not been finalized'))
-    return {name: _module_page(name) for name in sorted(run.plan.pages)}
 
 
 def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:

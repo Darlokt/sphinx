@@ -24,6 +24,8 @@ Features added
 * HTML: Reduce memory used to track files copied from ``html_extra_path``.
 * HTML: Allow ``html-collect-pages`` handlers to request output collision
   checks and limit EPUB inclusion to pages generated in the current build.
+* viewcode: Add ``viewcode-resolve-source`` and ``viewcode-find-source-info``
+  events to supply implementation identities and source snapshots.
 
 Bugs fixed
 ----------

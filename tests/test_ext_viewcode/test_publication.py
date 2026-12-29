@@ -18,7 +18,7 @@ from sphinx.pycode import ModuleAnalyzer
 from sphinx.util.tags import Tags
 
 if TYPE_CHECKING:
-    from sphinx.ext.viewcode._shared import SourceTag
+    from sphinx.ext.viewcode import SourceTag
 
 
 def test_plan_selects_a_visible_owner() -> None:

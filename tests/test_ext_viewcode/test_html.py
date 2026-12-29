@@ -60,7 +60,7 @@ def test_viewcode_decorates_backlinks_with_builder_uris() -> None:
             )
         ),
     )
-    tags: dict[str, _shared.SourceTag] = {
+    tags: dict[str, viewcode.SourceTag] = {
         'first<&"': ('def', 1, 1),
         'second': ('def', 2, 2),
         'third': ('def', 3, 3),

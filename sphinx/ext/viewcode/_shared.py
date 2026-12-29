@@ -17,12 +17,12 @@ if TYPE_CHECKING:
     from sphinx.application import Sphinx
     from sphinx.builders import Builder
     from sphinx.environment import BuildEnvironment
+    from sphinx.ext.viewcode import SourceTag
     from sphinx.pycode import _DefinitionIndex
 
 
 OUTPUT_DIRNAME = '_modules'
 _OVERVIEW_PAGE = (PurePosixPath(OUTPUT_DIRNAME) / 'index').as_posix()
-type SourceTag = tuple[Literal['class', 'def', 'other'], int, int]
 type _Accessor = Literal['getter', 'setter', 'deleter']
 type _SourceKey = tuple[str, str | None, bool]
 type _Reference = tuple[str, _Request]
@@ -151,6 +151,11 @@ def _module_page(module: str) -> str:
     if '' in parts or any(c in module for c in '/\\\x00'):
         raise ExtensionError(__('Invalid viewcode module name: %r') % module)
     return PurePosixPath(OUTPUT_DIRNAME, *parts).as_posix()
+
+
+def _plain_string(value: str) -> str:
+    """Copy the underlying text without invoking an overridden __str__ method."""
+    return str.__str__(value)  # ruff: ignore[unnecessary-dunder-call]
 
 
 def _source_error(module: str, detail: str) -> ExtensionError:

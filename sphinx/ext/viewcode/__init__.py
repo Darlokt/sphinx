@@ -8,29 +8,97 @@ collector both use that plan.
 
 from __future__ import annotations
 
+# SourceInfo annotations must resolve at runtime for providers and autodoc.
+import os  # ruff: ignore[typing-only-standard-library-import]
+from collections.abc import Mapping  # ruff: ignore[typing-only-standard-library-import]
+from dataclasses import dataclass
 from types import NoneType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+
+from docutils.nodes import Element
 
 import sphinx
-from sphinx.ext.viewcode._collect import (
-    ViewcodeAnchorTransform,
-    _CollectSourceLinks,
-    doctree_read,
-    env_before_read_docs,
-    env_get_outdated,
-    env_merge_info,
-    env_purge_doc,
-    env_updated,
-    viewcode_anchor,
-)
-from sphinx.ext.viewcode._html import collect_pages, get_source_pages
+from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode._shared import _module_page, _run
+from sphinx.locale import __
 
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
+    from sphinx.ext.viewcode._shared import _Request
     from sphinx.util.typing import ExtensionMetadata
 
 
-__all__ = ('get_source_pages', 'setup', 'viewcode_anchor')
+__all__ = (
+    'SourceInfo',
+    'SourceLocation',
+    'SourceTag',
+    'get_source_pages',
+    'setup',
+    'viewcode_anchor',
+)
+
+
+type SourceTag = tuple[Literal['class', 'def', 'other'], int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceInfo:
+    """A complete module source snapshot supplied by an extension.
+
+    :param code: Complete, decoded source text.
+    :param tags: Mapping of source names to :py:type:`SourceTag` tuples.
+        Viewcode copies the mapping when accepting the snapshot.
+    :param filename: Optional dependency, absolute or relative to the
+        documentation source directory.
+    :param lexer: Optional lexer registered with Sphinx or Pygments.
+    """
+
+    code: str
+    tags: Mapping[str, SourceTag]
+    filename: str | os.PathLike[str] | None = None
+    lexer: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceLocation:
+    """The implementation of a documented Python object.
+
+    :param module: Dotted name of the module containing the implementation.
+    :param fullname: Source tag within that module, including any class names.
+    """
+
+    module: str
+    fullname: str
+
+
+class viewcode_anchor(Element):
+    """A pending source link, converted or removed during post-transforms."""
+
+
+def _pending_link(app: Sphinx, request: _Request) -> viewcode_anchor:
+    """Bind a pending source link to the document currently being read."""
+    docname = app.env.current_document.docname
+    if not docname or docname not in app.env.found_docs or _run(app).plan is not None:
+        raise ExtensionError(
+            __('Source links must be registered while reading their document')
+        )
+    return viewcode_anchor(request=request, refdoc=docname)
+
+
+def get_source_pages(app: Sphinx) -> dict[str, str]:
+    """Return the source pages planned for the current build.
+
+    Call from :event:`write-started` or later. The files need not exist yet.
+
+    :param app: Application whose current output is being queried.
+    :returns: A new dictionary mapping module names to logical page names,
+        ordered by module name. Unsupported builders return an empty dictionary.
+    :raises sphinx.errors.ExtensionError: If called before the plan is final.
+    """
+    run = _run(app)
+    if run.plan is None:
+        raise ExtensionError(__('Viewcode source pages have not been finalized'))
+    return {name: _module_page(name) for name in sorted(run.plan.pages)}
 
 
 def setup(app: Sphinx) -> ExtensionMetadata:
@@ -40,6 +108,18 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     :returns: The extension version, environment version and parallel read
         support used by Sphinx.
     """
+    from sphinx.ext.viewcode._collect import (
+        ViewcodeAnchorTransform,
+        _CollectSourceLinks,
+        doctree_read,
+        env_before_read_docs,
+        env_get_outdated,
+        env_merge_info,
+        env_purge_doc,
+        env_updated,
+    )
+    from sphinx.ext.viewcode._html import collect_pages
+
     app.add_config_value('viewcode_import', None, '', types=frozenset({NoneType}))
     app.add_config_value('viewcode_enable_epub', False, 'epub', types=frozenset({bool}))
     app.add_config_value(
@@ -57,6 +137,8 @@ def setup(app: Sphinx) -> ExtensionMetadata:
     app.connect('html-collect-pages', collect_pages)
     app.add_event('viewcode-find-source')
     app.add_event('viewcode-follow-imported')
+    app.add_event('viewcode-find-source-info')
+    app.add_event('viewcode-resolve-source')
     app.add_transform(_CollectSourceLinks)
     app.add_post_transform(ViewcodeAnchorTransform)
     return {

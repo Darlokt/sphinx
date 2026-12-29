@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         _AutodocSkipMemberListener,
     )
     from sphinx.ext.todo import todo_node
+    from sphinx.ext.viewcode import SourceInfo, SourceLocation, SourceTag
 
 
 logger = logging.getLogger(__name__)
@@ -337,7 +338,7 @@ class EventManager:
         name: Literal['viewcode-find-source'],
         callback: Callable[
             [Sphinx, str],
-            tuple[str, dict[str, tuple[Literal['class', 'def', 'other'], int, int]]],
+            tuple[str, dict[str, SourceTag]] | None,
         ],
         priority: int,
     ) -> int: ...
@@ -347,6 +348,22 @@ class EventManager:
         self,
         name: Literal['viewcode-follow-imported'],
         callback: Callable[[Sphinx, str, str], str | None],
+        priority: int,
+    ) -> int: ...
+
+    @overload
+    def connect(
+        self,
+        name: Literal['viewcode-find-source-info'],
+        callback: Callable[[Sphinx, str], SourceInfo | None],
+        priority: int,
+    ) -> int: ...
+
+    @overload
+    def connect(
+        self,
+        name: Literal['viewcode-resolve-source'],
+        callback: Callable[[Sphinx, str, str], SourceLocation | None],
         priority: int,
     ) -> int: ...
 

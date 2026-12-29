@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from docutils import nodes
-from docutils.nodes import Element
 
 from sphinx import addnodes
 from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode import _pending_link, viewcode_anchor
 from sphinx.ext.viewcode._output import _check_output_paths
 from sphinx.ext.viewcode._publication import _build_publication_plan
 from sphinx.ext.viewcode._shared import (
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Set
     from typing import Any
 
-    from docutils.nodes import Node
+    from docutils.nodes import Element, Node
 
     from sphinx.application import Sphinx
     from sphinx.environment import BuildEnvironment
@@ -42,20 +42,6 @@ if TYPE_CHECKING:
         _SourceKey,
         _State,
     )
-
-
-class viewcode_anchor(Element):
-    """A pending source link, converted or removed during post-transforms."""
-
-
-def _pending_link(app: Sphinx, request: _Request) -> viewcode_anchor:
-    """Bind a pending source link to the document currently being read."""
-    docname = app.env.current_document.docname
-    if not docname or docname not in app.env.found_docs or _run(app).plan is not None:
-        raise ExtensionError(
-            __('Source links must be registered while reading their document')
-        )
-    return viewcode_anchor(request=request, refdoc=docname)
 
 
 def _conditions(node: Element) -> tuple[str, ...]:

@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 from jinja2 import TemplateSyntaxError
 
 from sphinx.errors import ExtensionError
+from sphinx.ext.viewcode import SourceTag
 from sphinx.ext.viewcode._shared import (
     _OVERVIEW_PAGE,
-    SourceTag,
     _module_page,
     _Page,
     _PublicationPlan,

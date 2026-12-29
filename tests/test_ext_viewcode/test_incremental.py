@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from sphinx.ext import viewcode
-from sphinx.ext.viewcode import _collect, _shared
+from sphinx.ext.viewcode import _collect, _shared, _source
 from sphinx.util.parallel import parallel_available
 
 from tests.test_ext_viewcode._support import (
@@ -23,6 +23,8 @@ from tests.test_ext_viewcode._support import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from sphinx.application import Sphinx
+    from sphinx.environment import BuildEnvironment
     from sphinx.testing.util import SphinxTestApp
 
 
@@ -159,6 +161,54 @@ def test_viewcode_registers_distinct_dependencies(
     assert filename in app.env.dependencies['zz-api']
 
 
+def test_viewcode_compares_source_once_per_module(
+    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    info = viewcode.SourceInfo('def f(): pass\n', {'f': ('def', 1, 1)})
+    state = _shared._state(app.env)
+    state.sources['virtual'] = _source._normalize(app.srcdir, 'virtual', info)
+    state.requests['zz-api'] = {
+        _shared._Request('virtual', 'f', f'target-{n}', True) for n in range(40)
+    }
+    state.bindings['virtual', 'f', True] = _shared._Resolved('virtual', 'f')
+    comparisons = 0
+    equal = _shared._Snapshot.__eq__
+
+    def compare(snapshot: _shared._Snapshot, other: object) -> bool:
+        nonlocal comparisons
+        comparisons += 1
+        return equal(snapshot, other)
+
+    monkeypatch.setattr(_shared._Snapshot, '__eq__', compare)
+    app.connect('viewcode-find-source-info', lambda _app, _module: info)
+    docnames: list[str] = []
+    _collect.env_before_read_docs(app, app.env, docnames)
+    assert not docnames
+    assert comparisons == 1
+
+
+@pytest.mark.sphinx(
+    'html',
+    confoverrides={'viewcode_follow_imported_members': False},
+)
+def test_viewcode_retired_provider(app: SphinxTestApp) -> None:
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
+    filename = app.srcdir / 'provider.py'
+    filename.write_text('def f(): pass\n')
+    app.connect(
+        'viewcode-find-source-info',
+        lambda *_: viewcode.SourceInfo(
+            filename.read_text(), {'f': ('def', 1, 1)}, filename
+        ),
+    )
+    app.build(force_all=True)
+    assert viewcode.get_source_pages(app)
+    _write_api(app, 'No requests.\n')
+    filename.unlink()
+    app.build()
+    assert not viewcode.get_source_pages(app)
+
+
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_import_refresh_boundary(app: SphinxTestApp) -> None:
     facade = app.srcdir / 'example_facade.py'
@@ -189,4 +239,29 @@ def test_viewcode_import_refresh_boundary(app: SphinxTestApp) -> None:
         check=True,
     )
     assert 'core.html#decorated' in output.read_text()
+    _check_source_links(app)
+
+
+@pytest.mark.sphinx(
+    'html',
+    confoverrides={'viewcode_follow_imported_members': False},
+)
+def test_viewcode_cancelled_reread(app: SphinxTestApp) -> None:
+    _write_api(app, '.. py:function:: f()\n   :module: virtual\n')
+    info = viewcode.SourceInfo('def f(): pass\n', {'f': ('def', 1, 1)})
+    app.connect('viewcode-find-source-info', lambda *_: info)
+    app.build(force_all=True)
+
+    def skip_api(_app: Sphinx, _env: BuildEnvironment, docnames: list[str]) -> None:
+        docnames.remove('zz-api')
+
+    app.connect('env-before-read-docs', skip_api)
+    info = viewcode.SourceInfo('def f(): return 42\n', {'f': ('def', 1, 1)})
+    _write_api(app, 'Would remove the request if reread.\n')
+    app.build()
+    assert '42' in (app.outdir / '_modules/virtual.html').read_text()
+    _check_source_links(app)
+    info = viewcode.SourceInfo('# No longer defined.\n', {})
+    app.build()
+    assert 'virtual.html#f' not in (app.outdir / 'zz-api.html').read_text()
     _check_source_links(app)
