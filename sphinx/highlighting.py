@@ -26,6 +26,7 @@ from sphinx.pygments_styles import NoneStyle, SphinxStyle
 from sphinx.util import logging, texescape
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from typing import Any
 
     from pygments.formatter import Formatter
@@ -229,3 +230,17 @@ class PygmentsBridge:
             return formatter.get_style_defs('.highlight')
         else:
             return formatter.get_style_defs() + _LATEX_ADD_STYLES
+
+
+def _highlight_source_html(
+    bridge: PygmentsBridge,
+    source: str,
+    language: str,
+    *,
+    opts: Mapping[str, Any],
+    linenos: bool,
+) -> str:
+    """Highlight a whole source file, preserving physical line positions."""
+    options = dict(opts, stripnl=False, stripall=False)
+    numbering = 'inline' if linenos else ''
+    return bridge.highlight_block(source, language, opts=options, linenos=numbering)

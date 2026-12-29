@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -11,7 +13,10 @@ from pygments.formatters.html import HtmlFormatter
 from pygments.lexer import RegexLexer
 from pygments.token import Name, Text
 
-from sphinx.highlighting import PygmentsBridge
+from sphinx.highlighting import (
+    PygmentsBridge,
+    _highlight_source_html,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -45,6 +50,28 @@ class MyFormatter(HtmlFormatter[str]):
         outfile: TextIO,
     ) -> None:
         outfile.writelines(tok[1] for tok in tokensource)
+
+
+@pytest.mark.parametrize('ending', ['', '\r\n\r\n'])
+def test_source_highlighting_lines(ending: str) -> None:
+    source = '\r\nvalue = """one\r\ntwo"""' + ending
+    opts = {'stripnl': True, 'stripall': True}
+    output = _highlight_source_html(
+        PygmentsBridge(),
+        source,
+        'python',
+        opts=opts,
+        linenos=True,
+    )
+    assert opts == {'stripnl': True, 'stripall': True}
+    lines = output.partition('<pre>')[2].partition('</pre>')[0].splitlines()
+    assert [html.unescape(re.sub('<[^>]+>', '', line)) for line in lines] == [
+        '1',
+        '2value = """one',
+        '3two"""',
+        *(['4'] if ending else []),
+    ]
+    assert '<span class="s2">two' in lines[2]
 
 
 @pytest.mark.sphinx('html', testroot='root')
