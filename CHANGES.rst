@@ -9,7 +9,8 @@ Incompatible changes
 
 * viewcode: Source providers must supply consistent module snapshots during
   a build. On incremental builds source and resolution callbacks can run
-  before any document is read.
+  before any document is read. Prepare lookup data by ``builder-inited``
+  and use the module and member names supplied to the callback.
 
 Deprecated
 ----------
@@ -23,15 +24,13 @@ Features added
 * HTML: Reduce memory used to track files copied from ``html_extra_path``.
 * HTML: Allow ``html-collect-pages`` handlers to request output collision
   checks and limit EPUB inclusion to pages generated in the current build.
-* viewcode: Add rich source and source-location events, explicit whole-module
-  source links, and a query for published source pages. Improve resolution of
-  aliases, inherited members, properties, cached properties, and wrapped callables.
-* viewcode: Reuse source analysis and raw syntax highlighting on incremental
-  builds while refreshing source inputs, links, templates, and page callbacks.
-  Share current object bindings across parallel reader merging and finalization,
-  reduce persisted request data, and avoid repeated module dependency work.
-  Share validated immutable source tags, cache final module-page names, and
-  reuse backlink URI prefixes and acquired snapshots within each build.
+* viewcode: Add ``viewcode-resolve-source`` and ``viewcode-find-source-info``
+  events, ``make_source_link()`` for explicit object and module links, and
+  ``get_source_pages()`` for querying the pages planned for this build.
+  Improve resolution of aliases, inherited members, properties, cached
+  properties and wrapped callables.
+* viewcode: Reuse unchanged source analysis and syntax highlighting while
+  regenerating links and page templates on incremental builds.
 * Add ``ModuleAnalyzer.find_definition()`` to select definition occurrences
   and property accessor ranges without changing ``find_tags()`` results.
   Viewcode uses runtime source lines to distinguish repeated classes
@@ -72,12 +71,12 @@ Bugs fixed
   identities. Tolerate unused unrenderable source tags from providers, and
   validate selected source ranges before writing HTML.
 * pycode: Avoid treating continued matrix multiplication as a decorator for
-  the following definition. Refresh cached definition indexes after the fix.
+  the following definition.
 * pycode: Avoid accumulating duplicate property accessors on repeated parses.
 
 * #14675, #6651: viewcode: Generate pages and navigation from actual source
-  requests and use each description's target ID for backlinks, including
-  when several modules re-export the same object.
+  requests. Choose one visible documentation target per definition occurrence
+  for backlinks, including when several modules re-export the same object.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade
