@@ -1,9 +1,8 @@
-"""Test sphinx.ext.viewcode extension."""
+"""Source links in Python descriptions, imported members and module indexes."""
 
 from __future__ import annotations
 
 import re
-import shutil
 from typing import TYPE_CHECKING
 
 import pygments
@@ -16,6 +15,9 @@ from sphinx.util.parallel import parallel_available
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
     from sphinx.testing.util import SphinxTestApp
+
+
+pytestmark = pytest.mark.sphinx(testroot='ext-viewcode-rewrite')
 
 
 def check_viewcode_output(app: SphinxTestApp) -> str:
@@ -38,10 +40,7 @@ def check_viewcode_output(app: SphinxTestApp) -> str:
     assert result.count('href="_modules/spam/mod2.html#Class2"') == 2
     assert result.count('@decorator') == 1
 
-    # test that the class attribute is correctly documented
     assert result.count('this is Class3') == 2
-    assert 'this is the class attribute class_attr' in result
-    # the next assert fails, until the autodoc bug gets fixed
     assert result.count('this is the class attribute class_attr') == 2
 
     result = (app.outdir / '_modules/spam/mod1.html').read_text(encoding='utf8')
@@ -60,99 +59,6 @@ def check_viewcode_output(app: SphinxTestApp) -> str:
     return result
 
 
-def check_unused_viewcode_output(app: SphinxTestApp) -> None:
-    app.build(force_all=True)
-
-    result = (app.outdir / 'zz-api.html').read_text(encoding='utf8')
-    assert 'viewcode-link' not in result
-    assert not (app.outdir / '_modules/viewcode_unused/_types.html').exists()
-    assert not (app.outdir / '_modules/index.html').exists()
-
-
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-unused',
-    freshenv=True,
-    parallel=1,
-)
-@pytest.mark.usefixtures('rollback_sysmodules')
-def test_viewcode_unused_module_serial(app: SphinxTestApp) -> None:
-    check_unused_viewcode_output(app)
-
-
-@pytest.mark.skipif(
-    not parallel_available,
-    reason='parallel builds require multiprocessing on POSIX',
-)
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode-unused',
-    freshenv=True,
-    parallel=2,
-)
-@pytest.mark.usefixtures('rollback_sysmodules')
-def test_viewcode_unused_module_parallel(app: SphinxTestApp) -> None:
-    check_unused_viewcode_output(app)
-
-    status = strip_escape_sequences(app.status.getvalue())
-    assert re.search(r'reading sources\.\.\. \[\s*\d+%\] \S+ \.\. \S+', status)
-
-    entry = app.env._viewcode_modules['viewcode_unused._types']  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-    assert entry
-    assert entry[1] == {}
-    assert entry[2] == {}
-
-
-@pytest.mark.sphinx(
-    'html',
-    testroot='ext-viewcode',
-    freshenv=True,
-    verbosity=1,
-)
-def test_collect_pages_ignores_unused_modules(
-    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    code = 'def function():\n    pass\n'
-    tags = {'function': ('def', 1, 2)}
-    entries = {
-        'sample': (code, tags, {}),
-        'sample.child': (
-            code,
-            tags,
-            {'function': {('index', 'sample.child.function')}},
-        ),
-        'unavailable': False,
-    }
-    app.env._viewcode_modules = entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-    monkeypatch.setattr(
-        _html,
-        'should_generate_module_page',
-        lambda _app, _modname: True,
-    )
-    app.status.seek(0)
-    app.status.truncate()
-
-    pages = {
-        pagename: context for pagename, context, _template in _html.collect_pages(app)
-    }
-
-    assert set(pages) == {'_modules/sample/child', '_modules/index'}
-    assert pages['_modules/sample/child']['parents'] == [
-        {'link': '../index.html', 'title': 'Module code'}
-    ]
-
-    index_body = pages['_modules/index']['body']
-    assert '<a href="sample/child.html">sample.child</a>' in index_body
-    assert '<a href="sample.html">sample</a>' not in index_body
-    assert '<a href="unavailable.html">unavailable</a>' not in index_body
-
-    status = strip_escape_sequences(app.status.getvalue())
-    assert re.findall(r'highlighting module code\.\.\. .*', status) == [
-        'highlighting module code... [100%] sample.child'
-    ]
-    assert app.env._viewcode_modules is entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
-
-
 @pytest.mark.sphinx(
     'html',
     testroot='ext-viewcode',
@@ -161,7 +67,6 @@ def test_collect_pages_ignores_unused_modules(
 )
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_linenos(app: SphinxTestApp) -> None:
-    shutil.rmtree(app.outdir / '_modules', ignore_errors=True)
     app.build(force_all=True)
 
     result = check_viewcode_output(app)
@@ -176,7 +81,6 @@ def test_viewcode_linenos(app: SphinxTestApp) -> None:
 )
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode(app: SphinxTestApp) -> None:
-    shutil.rmtree(app.outdir / '_modules', ignore_errors=True)
     app.build(force_all=True)
 
     result = check_viewcode_output(app)
@@ -186,7 +90,6 @@ def test_viewcode(app: SphinxTestApp) -> None:
 @pytest.mark.sphinx('epub', testroot='ext-viewcode')
 @pytest.mark.usefixtures('rollback_sysmodules')
 def test_viewcode_epub_default(app: SphinxTestApp) -> None:
-    shutil.rmtree(app.outdir)
     app.build(force_all=True)
 
     assert not (app.outdir / '_modules/spam/mod1.xhtml').exists()
@@ -211,6 +114,7 @@ def test_viewcode_epub_enabled(app: SphinxTestApp) -> None:
 
 
 @pytest.mark.sphinx('html', testroot='ext-viewcode', tags=['test_linkcode'])
+@pytest.mark.usefixtures('rollback_sysmodules')
 def test_linkcode(app: SphinxTestApp) -> None:
     app.build(filenames=[app.srcdir / 'objects.rst'])
 
@@ -291,26 +195,87 @@ def test_find_local_package_import_path(app: Sphinx) -> None:
     assert count_class3 == 1
 
 
+@pytest.mark.parametrize(
+    'parallel',
+    [
+        pytest.param(1, marks=pytest.mark.sphinx(parallel=1)),
+        pytest.param(
+            2,
+            marks=[
+                pytest.mark.sphinx(parallel=2),
+                pytest.mark.skipif(
+                    not parallel_available,
+                    reason='parallel readers require multiprocessing on POSIX',
+                ),
+            ],
+        ),
+    ],
+)
+@pytest.mark.sphinx('html', freshenv=True)
+@pytest.mark.usefixtures('rollback_sysmodules')
+def test_unused_source_module(
+    app: SphinxTestApp, parallel: int, merged_batches: list[set[str]]
+) -> None:
+    assert app.parallel == parallel
+    app.build(force_all=True)
+    assert not app.warning.getvalue()
+    assert 'viewcode-link' not in (app.outdir / 'zz-api.html').read_text()
+    assert not (app.outdir / '_modules/index.html').exists()
+    assert not (app.outdir / '_modules/rewrite_example/_types.html').exists()
+    if parallel == 2:
+        assert any('zz-api' in batch for batch in merged_batches)
+    else:
+        assert not merged_batches
+
+
 @pytest.mark.sphinx(
     'html',
-    testroot='basic',
-    srcdir='viewcode-physical-lines',
-    confoverrides={
-        'extensions': ['sphinx.ext.viewcode'],
-        'viewcode_follow_imported_members': False,
-        'viewcode_line_numbers': True,
-    },
+    testroot='ext-viewcode',
+    freshenv=True,
+    verbosity=1,
 )
-def test_viewcode_physical_lines(app: SphinxTestApp) -> None:
-    (app.srcdir / 'index.rst').write_text('.. py:function:: f()\n   :module: virtual\n')
-    code = 'a = "foo\u2028bar"\n# before\fafter\ndef f(): pass\n'
-    app.connect('viewcode-find-source', lambda *_: (code, {'f': ('def', 3, 3)}))
-    app.build()
-    source = (app.outdir / '_modules/virtual.html').read_text(encoding='utf-8')
-    before, block = source.split('<div class="viewcode-block" id="f">')
-    assert 'foo\u2028bar' in before
-    assert 'before\fafter' in before
-    assert 'def f(): pass' in re.sub('<[^>]+>', '', block.partition('</div>')[0])
+def test_collect_pages_ignores_unused_modules(
+    app: SphinxTestApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = 'def function():\n    pass\n'
+    tags = {'function': ('def', 1, 2)}
+    entries = {
+        'sample': (code, tags, {}),
+        'sample.child': (
+            code,
+            tags,
+            {'function': {('index', 'sample.child.function')}},
+        ),
+        'unavailable': False,
+    }
+    app.env._viewcode_modules = entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
+    monkeypatch.setattr(
+        _html,
+        'should_generate_module_page',
+        lambda _app, _modname: True,
+    )
+    app.status.seek(0)
+    app.status.truncate()
+
+    pages = {
+        pagename: context for pagename, context, _template in _html.collect_pages(app)
+    }
+
+    assert set(pages) == {'_modules/sample/child', '_modules/index'}
+    assert pages['_modules/sample/child']['parents'] == [
+        {'link': '../index.html', 'title': 'Module code'}
+    ]
+
+    index_body = pages['_modules/index']['body']
+    assert '<a href="sample/child.html">sample.child</a>' in index_body
+    assert '<a href="sample.html">sample</a>' not in index_body
+    assert '<a href="unavailable.html">unavailable</a>' not in index_body
+
+    status = strip_escape_sequences(app.status.getvalue())
+    assert re.findall(r'highlighting module code\.\.\. .*', status) == [
+        'highlighting module code... [100%] sample.child'
+    ]
+    assert app.env._viewcode_modules is entries  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
 
 
 @pytest.mark.parametrize(

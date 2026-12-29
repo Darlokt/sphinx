@@ -1,5 +1,5 @@
-Unused viewcode modules
-=======================
+Viewcode
+========
 
 .. toctree::
 

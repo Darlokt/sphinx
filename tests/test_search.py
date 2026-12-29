@@ -95,6 +95,7 @@ test that non-comments are indexed: fermion
 
 
 @pytest.mark.sphinx('html', testroot='ext-viewcode')
+@pytest.mark.usefixtures('rollback_sysmodules')
 def test_objects_are_escaped(app: SphinxTestApp) -> None:
     app.build(force_all=True)
     index = load_searchindex(app.outdir / 'searchindex.js')
