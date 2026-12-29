@@ -1,4 +1,4 @@
-"""Collect links to Python source and resolve pending anchors."""
+"""Collect document requests, merge reader results and finalize source links."""
 
 from __future__ import annotations
 

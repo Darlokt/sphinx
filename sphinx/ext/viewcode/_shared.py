@@ -21,6 +21,8 @@ OUTPUT_DIRNAME = '_modules'
 _OVERVIEW_PAGE = (PurePosixPath(OUTPUT_DIRNAME) / 'index').as_posix()
 type SourceTag = tuple[Literal['class', 'def', 'other'], int, int]
 type _Accessor = Literal['getter', 'setter', 'deleter']
+type _SourceKey = tuple[str, str | None, bool]
+type _Reference = tuple[str, _Request]
 
 
 class _Resolved(NamedTuple):
@@ -35,6 +37,22 @@ class _Resolved(NamedTuple):
     provider_alias: str | None = None
 
 
+class _Request(NamedTuple):
+    """A source link and its optional, independently visible backlink target."""
+
+    module: str
+    fullname: str | None
+    target_id: str | None
+    explicit: bool = False
+    conditions: tuple[str, ...] = ()
+    target_conditions: tuple[str, ...] = ()
+
+    @property
+    def source_key(self) -> _SourceKey:
+        """Identify requests that can share an implementation lookup."""
+        return self.module, self.fullname, self.explicit
+
+
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
     """Source text and tags owned by viewcode, with optional Python analysis."""
@@ -44,6 +62,35 @@ class _Snapshot:
     filename: Path | None
     lexer: str | None
     definitions: _DefinitionIndex | None = None
+
+
+@dataclass
+class _State:
+    """Document requests and analysis merged from readers and saved between builds."""
+
+    requests: dict[str, set[_Request]] = field(default_factory=dict)
+    bindings: dict[_SourceKey, _Resolved | None] = field(default_factory=dict)
+    sources: dict[str, _Snapshot | None] = field(default_factory=dict)
+    # Serialized for worker merging, but reset at the beginning of every build.
+    fresh_bindings: set[_SourceKey] = field(default_factory=set)
+    fresh: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _Page:
+    """Selected source ranges and documentation targets for one module page."""
+
+    snapshot: _Snapshot
+    tags: dict[str, SourceTag] = field(default_factory=dict)
+    backlinks: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _PublicationPlan:
+    """Finalized pages and link destinations that writers treat as read-only."""
+
+    pages: dict[str, _Page]
+    links: dict[_Reference, tuple[str, str]]
 
 
 @lru_cache(maxsize=512)
@@ -58,15 +105,6 @@ def _module_page(module: str) -> str:
 def _source_error(module: str, detail: str) -> ExtensionError:
     """Identify the module whose source data failed validation."""
     return ExtensionError(__('Invalid viewcode source for %r: %s') % (module, detail))
-
-
-@dataclass
-class _Page:
-    """Selected source ranges and documentation targets for one module page."""
-
-    snapshot: _Snapshot
-    tags: dict[str, SourceTag] = field(default_factory=dict)
-    backlinks: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 def is_supported_builder(builder: type[Builder], viewcode_enable_epub: bool) -> bool:
