@@ -23,6 +23,9 @@ Features added
 Bugs fixed
 ----------
 
+* viewcode: Avoid invoking descriptors when following imported members and
+  bound lookup of wrapped callables.
+
 * pycode, viewcode: Preserve source line numbers and links after strings
   and comments containing Unicode line separators or form feeds.
 * pycode: Avoid treating continued matrix multiplication as a decorator for

@@ -10,7 +10,7 @@ from docutils.nodes import Element
 
 from sphinx import addnodes
 from sphinx.ext.viewcode._shared import OUTPUT_DIRNAME, is_supported_builder
-from sphinx.ext.viewcode._source import _get_full_modname
+from sphinx.ext.viewcode._source import _runtime_location
 from sphinx.locale import _
 from sphinx.pycode import ModuleAnalyzer
 from sphinx.transforms.post_transforms import SphinxPostTransform
@@ -18,6 +18,7 @@ from sphinx.util.nodes import make_refnode
 
 if TYPE_CHECKING:
     from collections.abc import Set
+    from pathlib import Path
     from typing import Any
 
     from docutils.nodes import Node
@@ -38,6 +39,7 @@ class viewcode_anchor(Element):
 def doctree_read(app: Sphinx, doctree: Node) -> None:
     env = app.env
     events = app.events
+    paths: dict[str, Path] = {}
     if not hasattr(env, '_viewcode_modules'):
         env._viewcode_modules = {}  # type: ignore[attr-defined]
 
@@ -92,8 +94,9 @@ def doctree_read(app: Sphinx, doctree: Node) -> None:
                 new_modname = events.emit_firstresult(
                     'viewcode-follow-imported', modname, fullname
                 )
-                if not new_modname:
-                    new_modname = _get_full_modname(modname, fullname)
+                if not new_modname and modname and fullname:
+                    location = _runtime_location(modname, fullname, paths)
+                    new_modname = location.module if location else None
                 modname = new_modname
             if not modname:
                 continue
