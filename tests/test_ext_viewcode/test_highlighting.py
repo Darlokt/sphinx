@@ -68,7 +68,7 @@ def test_viewcode_highlight_options(
         app.config.highlight_options = {language: {'tabsize': width}}
         body = _html._highlight_source(app, snapshot)
         assert 'a' + ' ' * (width - 1) + 'b' in re.sub('<[^>]+>', '', body)
-    assert [call.args[1].tabsize for call in highlight_spy.call_args_list] == [4, 8, 8]
+    assert [call.args[1].tabsize for call in highlight_spy.call_args_list] == [4, 8]
 
 
 def test_viewcode_silent_highlight_retry(

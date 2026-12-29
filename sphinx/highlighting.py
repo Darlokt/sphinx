@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import inspect
+import json
+import sys
 from functools import partial
+from hashlib import sha256
 from importlib import import_module
 from typing import TYPE_CHECKING
 
+import pygments
 from pygments import highlight
 from pygments.filters import ErrorToken
 from pygments.formatters import HtmlFormatter, LatexFormatter
@@ -18,15 +23,17 @@ from pygments.lexers import (
     get_lexer_by_name,
     guess_lexer,
 )
+from pygments.style import StyleMeta
 from pygments.styles import get_style_by_name
 from pygments.util import ClassNotFound
 
+import sphinx
 from sphinx.locale import __
 from sphinx.pygments_styles import NoneStyle, SphinxStyle
 from sphinx.util import logging, texescape
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from typing import Any
 
     from pygments.formatter import Formatter
@@ -43,6 +50,12 @@ lexer_classes: dict[str, type[Lexer] | partial[Lexer]] = {
     'rest': partial(RstLexer, stripnl=False),
     'c': partial(CLexer, stripnl=False),
 }
+
+
+def _lexer_name(source: str, lang: str) -> str:
+    if lang in {'py', 'python', 'py3', 'python3', 'default'}:
+        return 'pycon' if source.startswith('>>>') else 'python'
+    return 'pycon' if lang == 'pycon3' else lang
 
 
 escape_hl_chars = {
@@ -139,15 +152,7 @@ class PygmentsBridge:
         if not opts:
             opts = {}
 
-        # find out which lexer to use
-        if lang in {'py', 'python', 'py3', 'python3', 'default'}:
-            if source.startswith('>>>'):
-                # interactive session
-                lang = 'pycon'
-            else:
-                lang = 'python'
-        if lang == 'pycon3':
-            lang = 'pycon'
+        lang = _lexer_name(source, lang)
 
         if lang in lexers:
             # just return custom lexers here (without installing raiseonerror filter)
@@ -184,6 +189,21 @@ class PygmentsBridge:
         location: Any = None,
         **kwargs: Any,
     ) -> str:
+        output, _retried = self._highlight_block(
+            source, lang, opts, force, location, **kwargs
+        )
+        return output
+
+    def _highlight_block(
+        self,
+        source: str,
+        lang: str,
+        opts: dict[str, Any] | None = None,
+        force: bool = False,
+        location: Any = None,
+        **kwargs: Any,
+    ) -> tuple[str, bool]:
+        """Return formatted output and whether lexing required a retry."""
         if not isinstance(source, str):
             source = source.decode()
 
@@ -191,9 +211,11 @@ class PygmentsBridge:
 
         # highlight via Pygments
         formatter = self.get_formatter(**kwargs)
+        retried = False
         try:
             hlsource = highlight(source, lexer, formatter)
         except ErrorToken as err:
+            retried = True
             # this is most probably not the selected language,
             # so let it pass un highlighted
             if lang == 'default':
@@ -219,10 +241,10 @@ class PygmentsBridge:
             hlsource = highlight(source, lexer, formatter)
 
         if self.dest == 'html':
-            return hlsource
+            return hlsource, retried
         else:
             # MEMO: this is done to escape Unicode chars with non-Unicode engines
-            return texescape.hlescape(hlsource, self.latex_engine)
+            return texescape.hlescape(hlsource, self.latex_engine), retried
 
     def get_stylesheet(self) -> str:
         formatter = self.get_formatter()
@@ -239,8 +261,114 @@ def _highlight_source_html(
     *,
     opts: Mapping[str, Any],
     linenos: bool,
+    read: Callable[[str], str | None],
+    write: Callable[[str, str], None],
 ) -> str:
-    """Highlight a whole source file, preserving physical line positions."""
+    """Highlight a whole source file, preserving physical line positions.
+
+    For cacheable input, call ``read`` first. Only call ``write`` for that same
+    key after a cache miss and successful highlighting without a retry.
+    """
     options = dict(opts, stripnl=False, stripall=False)
     numbering = 'inline' if linenos else ''
-    return bridge.highlight_block(source, language, opts=options, linenos=numbering)
+    identity = _get_highlighting_fingerprint(
+        bridge, source, language, linenos=linenos, opts=options
+    )
+    if identity is None:
+        return bridge.highlight_block(source, language, opts=options, linenos=numbering)
+    if (cached := read(identity)) is not None:
+        return cached
+    output, retried = bridge._highlight_block(
+        source, language, opts=options, linenos=numbering
+    )
+    # Even silent default-to-text recovery can invoke a different, custom lexer.
+    if not retried:
+        write(identity, output)
+    return output
+
+
+# Overrides on either the bridge instance or its class need public dispatch.
+_BRIDGE_METHODS = (
+    PygmentsBridge.highlight_block,
+    PygmentsBridge._highlight_block,
+    PygmentsBridge.get_lexer,
+    PygmentsBridge.get_formatter,
+    PygmentsBridge.get_stylesheet,
+)
+_FINGERPRINT_VERSION = 2
+_SOURCE_LEXERS = {'python': PythonLexer, 'pycon': PythonConsoleLexer, 'none': TextLexer}
+
+
+def _get_highlighting_fingerprint(
+    bridge: PygmentsBridge,
+    source: str,
+    language: str,
+    *,
+    linenos: bool,
+    opts: dict[str, Any] | None = None,
+) -> str | None:
+    """Return a cache key for supported HTML highlighting, or None for public dispatch."""
+    if (
+        type(bridge) is not PygmentsBridge
+        or bridge.dest != 'html'
+        or bridge.formatter is not HtmlFormatter
+        or bridge.formatter_args.keys() != {'style'}
+        or any(
+            inspect.getattr_static(bridge, method.__name__) is not method
+            for method in _BRIDGE_METHODS
+        )
+    ):
+        return None
+
+    # Arbitrary options can install executable filters. Only reuse the known
+    # line-preserving source mode, optionally with a fixed tab width.
+    tabsize = opts.get('tabsize', 0) if opts else 0
+    if opts and (
+        opts.keys() - {'stripnl', 'stripall', 'tabsize'}
+        or opts.get('stripnl', False) is not False
+        or opts.get('stripall', False) is not False
+        or type(tabsize) is not int
+    ):
+        return None
+
+    resolved = _lexer_name(source, language)
+    factory = lexer_classes.get(resolved)
+    if (
+        resolved not in _SOURCE_LEXERS
+        or resolved in lexers
+        or not isinstance(factory, partial)
+        or factory.func is not _SOURCE_LEXERS[resolved]
+        or factory.args
+        or factory.keywords != {'stripnl': False}
+    ):
+        return None
+
+    style = bridge.formatter_args['style']
+    if (
+        type(style) is not StyleMeta
+        or inspect.getattr_static(style, 'style_for_token')
+        is not StyleMeta.style_for_token
+    ):
+        return None
+
+    # Recompute the effective style to catch in-process configuration changes.
+    formatter = bridge.get_formatter(linenos='inline' if linenos else '')
+    stylesheet = formatter.get_style_defs('.highlight')
+    return json.dumps(
+        (
+            _FINGERPRINT_VERSION,
+            sphinx.__version__,
+            pygments.__version__,
+            sys.implementation.name,
+            sys.version_info[:2],
+            sha256(source.encode(errors='surrogatepass')).hexdigest(),
+            language,
+            resolved,
+            tabsize,
+            linenos,
+            style.__module__,
+            style.__qualname__,
+            sha256(stylesheet.encode(errors='surrogatepass')).hexdigest(),
+        ),
+        separators=(',', ':'),
+    )

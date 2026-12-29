@@ -167,6 +167,11 @@ line numbers and links aligned with the file, source pages always disable
 behavior. Custom highlighters must preserve the source lines inside the
 HTML ``<pre>`` element.
 
+Viewcode may reuse syntax highlighting for Python and plain text. Links,
+templates and page callbacks are refreshed on every build. Custom lexers
+and formatters still run on every build. Missing or invalid highlighting
+entries are recomputed automatically.
+
 Extension interfaces
 --------------------
 

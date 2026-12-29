@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import html
 import operator
+from hashlib import sha256
 from typing import TYPE_CHECKING, cast
 from urllib.parse import quote
 
 from sphinx.errors import ExtensionError
 from sphinx.ext.viewcode import get_source_pages
+from sphinx.ext.viewcode._output import (
+    _highlight_cache_dir,
+    _read_highlight,
+    _write_highlight,
+)
 from sphinx.ext.viewcode._publication import _source_line_count
 from sphinx.ext.viewcode._shared import (
     _OVERVIEW_PAGE,
@@ -21,6 +27,7 @@ from sphinx.util.display import status_iterator
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
+    from pathlib import Path
     from typing import Any
 
     from sphinx.application import Sphinx
@@ -39,12 +46,32 @@ def _highlight_source(app: Sphinx, snapshot: _Snapshot) -> str:
         else 'python'
     )
     builder = cast('StandaloneHTMLBuilder', app.builder)
+    path: Path | None = None
+
+    def read(identity: str) -> str | None:
+        """Record the cache key for this build and look up its highlighted HTML."""
+        nonlocal path
+        directory = _highlight_cache_dir(app)
+        if directory is None:
+            return None
+        key = sha256(identity.encode()).hexdigest()
+        _run(app).highlight_keys.add(key)
+        path = directory / f'{key}.json'
+        return _read_highlight(path, identity)
+
+    def write(identity: str, body: str) -> None:
+        """Store a successful result at the path selected by the cache lookup."""
+        if path is not None:
+            _write_highlight(path, identity, body)
+
     return _highlight_source_html(
         builder.highlighter,
         snapshot.code,
         language,
         opts=app.config.highlight_options.get(language, {}),
         linenos=app.config.viewcode_line_numbers,
+        read=read,
+        write=write,
     )
 
 

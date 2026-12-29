@@ -1,4 +1,4 @@
-"""Check output destinations and track delivered links."""
+"""Check output paths and track delivered links and cached highlighting."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from sphinx.errors import ExtensionError
-from sphinx.ext.viewcode._shared import _run
+from sphinx.ext.viewcode._shared import (
+    _run,
+    is_supported_builder,
+)
 from sphinx.locale import __
 from sphinx.util import logging
 
@@ -19,7 +22,10 @@ if TYPE_CHECKING:
 
     from sphinx.application import Sphinx
     from sphinx.builders.html import StandaloneHTMLBuilder
-    from sphinx.ext.viewcode._shared import _PublicationPlan, _Run
+    from sphinx.ext.viewcode._shared import (
+        _PublicationPlan,
+        _Run,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +134,51 @@ def _read_links(path: Path) -> dict[str, str] | None:
     return data
 
 
+def _highlight_cache_dir(app: Sphinx) -> Path | None:
+    """Allow the highlighting cache only within the doctree directory."""
+    directory = app.doctreedir / 'viewcode' / 'highlight-v1'
+    try:
+        if directory.resolve().is_relative_to(app.doctreedir.resolve()):
+            return directory
+    except OSError:
+        logger.debug('viewcode highlighting cache is inaccessible', exc_info=True)
+    return None
+
+
+def _read_highlight(path: Path, identity: str) -> str | None:
+    """Return verified HTML or a cache miss for stale or unreadable entries."""
+    try:
+        if path.is_symlink():
+            return None
+        data = json.loads(path.read_text(encoding='utf8'))
+        if (
+            isinstance(data, dict)
+            and data.get('identity') == identity
+            and isinstance(body := data.get('body'), str)
+            and data.get('sha256')
+            == sha256(body.encode(errors='surrogatepass')).hexdigest()
+        ):
+            return body
+    except (OSError, ValueError):
+        logger.debug('viewcode highlighting cache miss: %s', path, exc_info=True)
+    return None
+
+
+def _write_highlight(path: Path, identity: str, body: str) -> None:
+    """Save highlighted HTML and its checksum on a best-effort basis."""
+    try:
+        _write_json(
+            path,
+            {
+                'identity': identity,
+                'body': body,
+                'sha256': sha256(body.encode(errors='surrogatepass')).hexdigest(),
+            },
+        )
+    except OSError:
+        logger.debug('viewcode could not cache highlighting: %s', path, exc_info=True)
+
+
 def _write_json(path: Path, data: Mapping[str, str]) -> None:
     """Replace a JSON record only after its temporary file has been closed."""
     temporary: Path | None = None
@@ -179,9 +230,31 @@ def build_finished(app: Sphinx, exception: Exception | None) -> None:
     if not _can_confirm_writes(app):
         return
 
+    if not app._warncount and is_supported_builder(
+        app.env._builder_cls, app.config.viewcode_enable_epub
+    ):
+        _prune_highlights(app)
+
     if run.pending_link_signatures is not None:
         try:
             _write_json(_links_path(app), run.pending_link_signatures)
         except OSError:
             # The dirty record remains in place and forces a retry next build.
             logger.debug('viewcode could not confirm delivered links', exc_info=True)
+
+
+def _prune_highlights(app: Sphinx) -> None:
+    """Remove unused highlighting entries after a successful build."""
+    directory = _highlight_cache_dir(app)
+    if directory is None:
+        return
+    try:
+        for path in directory.glob('*.json'):
+            if (
+                len(path.stem) == 64
+                and all(c in '0123456789abcdef' for c in path.stem)
+                and path.stem not in _run(app).highlight_keys
+            ):
+                path.unlink(missing_ok=True)
+    except OSError:
+        logger.debug('viewcode could not prune highlighting cache', exc_info=True)

@@ -18,9 +18,9 @@ Deprecated
 Features added
 --------------
 
-* Events: Avoid formatting event arguments when debug logging is inactive.
 * Builders: Read a single outdated document in the main process even with
   multiple jobs, avoiding a redundant transfer of the build environment.
+* Events: Avoid formatting event arguments when debug logging is inactive.
 * HTML: Reduce memory used to track files copied from ``html_extra_path``.
 * HTML: Allow ``html-collect-pages`` handlers to request output collision
   checks and limit EPUB inclusion to pages generated in the current build.
@@ -29,52 +29,50 @@ Features added
   ``get_source_pages()`` for querying the pages planned for this build.
   Improve resolution of aliases, inherited members, properties, cached
   properties and wrapped callables.
+* viewcode: Reuse unchanged source analysis and syntax highlighting while
+  regenerating links and page templates on incremental builds.
 
 Bugs fixed
 ----------
 
-* pycode, viewcode: Preserve source line numbers and links after strings
-  and comments containing Unicode line separators or form feeds.
-* pycode: Avoid treating continued matrix multiplication as a decorator for
-  the following definition.
-* dirhtml: Quote special characters in page URLs, including directory indexes.
-* EPUB: Resolve equivalent ``epub_guide`` URIs to a single archive member
-  and reject guide paths outside the output directory.
+* viewcode: Avoid repeatedly rewriting documents after unrelated warnings
+  while retaining retries for failed HTML page writes in parallel builds.
+* dirhtml: Quote special characters in page URLs, including links to
+  virtual viewcode modules whose names contain a hash sign.
 * Builders: Honor explicit rewrite requests from ``env-updated`` when
   building selected source files.
-* #14675, #6651: viewcode: Generate pages and navigation from actual source
-  requests. Choose one visible documentation target per definition occurrence
-  for backlinks, including when several modules re-export the same object.
-
 * HTML: Detect collisions between exclusive extension pages and copied
   extra files even when exclusion patterns match the source directory.
-
+* viewcode: Refresh source links and backlink destinations in targeted builds
+  and across output directories and file suffixes sharing doctrees.
+  Track ZIP archives as source dependencies. Report failures to read or
+  record pending link changes before writing.
+* viewcode: Escape virtual module names in page titles and breadcrumbs.
 * EPUB: Exclude nested doctree caches, build information backups and retired
   viewcode pages from the archive. Omit retired pages from navigation and
   the spine, and write documents replacing them during targeted builds.
   Match source backlinks to the IDs in the generated XHTML.
   Rebuild when ``viewcode_enable_epub`` changes.
+* EPUB: Resolve equivalent ``epub_guide`` URIs to a single archive member
+  and reject guide paths outside the output directory.
 
-* pycode: Avoid accumulating duplicate property accessors on repeated parses.
-
-* viewcode: Escape virtual module names in page titles and breadcrumbs.
 * #13303: viewcode: Apply ``highlight_options`` to source pages while
-  preserving source line positions.
-
+  preserving source line positions. Avoid caching recovered highlighting
+  results that can bypass custom lexers.
 * viewcode: Respect ``only`` conditions for source links and backlinks.
   Avoid refreshing obsolete source requests when rereading a document.
-
+* pycode: Preserve physical line numbers for definitions following strings
+  containing Unicode line separators.
 * viewcode: Bound wrapper resolution and preserve class and named-export source
   identities. Tolerate unused unrenderable source tags from providers, and
   validate selected source ranges before writing HTML.
+* pycode: Avoid treating continued matrix multiplication as a decorator for
+  the following definition.
+* pycode: Avoid accumulating duplicate property accessors on repeated parses.
 
-* viewcode: Refresh source links and backlink destinations in targeted builds
-  and across output directories and file suffixes sharing doctrees.
-  Track ZIP archives as source dependencies. Report failures to read or
-  record pending link changes before writing.
-
-* viewcode: Avoid repeatedly rewriting documents after unrelated warnings
-  while retaining retries for failed HTML page writes in parallel builds.
+* #14675, #6651: viewcode: Generate pages and navigation from actual source
+  requests. Choose one visible documentation target per definition occurrence
+  for backlinks, including when several modules re-export the same object.
 
 * #14797: Add missing hyphen to CVE and CWE role formats.
   Patch by Hugo van Kemenade

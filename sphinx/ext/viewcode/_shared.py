@@ -111,6 +111,7 @@ class _Run:
     plan: _PublicationPlan | None = None
     previous_owners: set[str] = field(default_factory=set)
     pending_link_signatures: dict[str, str] | None = None
+    highlight_keys: set[str] = field(default_factory=set)
     collected: bool = False
 
 
