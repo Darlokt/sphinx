@@ -236,11 +236,6 @@ Extension interfaces
    :param module: Module containing the implementation.
    :param fullname: Source-tag name within that module.
 
-.. py:class:: viewcode_anchor
-
-   A pending source-link node. Use :func:`make_source_link` to register a
-   request and obtain a node rather than constructing one directly.
-
 .. autofunction:: sphinx.ext.viewcode.make_source_link
 
    Use while reading the owning document, for example from a directive or a
@@ -358,24 +353,8 @@ To use non-importable source with Python object descriptions, also supply a
 imported-member following when documented and source identities already match.
 Non-Python providers can select a registered lexer using ``SourceInfo.lexer``.
 
-Migrating private integrations
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. versionchanged:: 9.3
-
-   The private ``env._viewcode_modules`` tuple cache has been replaced. Its
-   representation and mutation hooks are not retained. Existing saved build
-   environments are invalidated automatically.
-
-Extensions that wrote tuples to request whole-module pages should supply source
-through the source events and insert nodes from :func:`make_source_link` while
-reading the document. Constructing a raw ``viewcode_anchor`` alone does not
-register publication. When resolving a raw node pointing to an unpublished
-viewcode page or fragment under ``_modules/``, viewcode warns
-(``viewcode.anchor``) and removes the link. Extensions that generate their
-own pages should use ordinary reference nodes for them.
-Source-menu extensions should query
-:func:`get_source_pages` instead of interpreting cache membership.
+Building a source menu
+~~~~~~~~~~~~~~~~~~~~~~
 
 If a document contains a source menu, it depends on the published modules
 even when its own text is unchanged. For example, the following extension
@@ -404,10 +383,3 @@ been finalized.
        app.setup_extension('sphinx.ext.viewcode')
        app.connect('env-updated', rewrite_menu)
        app.connect('html-page-context', render_menu)
-
-Workarounds that discard empty cache entries or replace a module-wide backlink
-namespace should be removed: publication follows explicit requests, and each
-backlink retains its actual documentation target. Keep using the existing
-source events for alias tags, or use :event:`viewcode-resolve-source` when the
-source name differs from the documented name. Private function monkeypatches
-and vendored collectors must be reviewed against these lifecycle changes.

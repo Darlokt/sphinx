@@ -7,13 +7,9 @@ Dependencies
 Incompatible changes
 --------------------
 
-* viewcode: Replace the private ``env._viewcode_modules`` cache with
-  document-owned source requests. Extensions using that cache must migrate to
-  the documented source-link and source-page query interfaces. Source providers
-  must supply consistent module snapshots during a build. On incremental
-  builds source and resolution callbacks can run before any document is read.
-  Raw anchors targeting unpublished viewcode pages or fragments now produce
-  a warning and are removed.
+* viewcode: Source providers must supply consistent module snapshots during
+  a build. On incremental builds source and resolution callbacks can run
+  before any document is read.
 
 Deprecated
 ----------

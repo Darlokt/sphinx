@@ -2414,33 +2414,6 @@ def test_viewcode_missing_explicit_target(app: SphinxTestApp) -> None:
 
 
 @pytest.mark.sphinx(
-    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-raw-anchor'
-)
-def test_viewcode_raw_anchor(app: SphinxTestApp) -> None:
-    _api(app, 'Example.\n')
-
-    def attach(app: Sphinx, tree: nodes.document) -> None:
-        if app.env.docname == 'zz-api':
-            tree += nodes.paragraph('', '', viewcode.make_source_link(app, 'live'))
-            for dest in ('_modules/retired', '_modules/live', 'filler-1'):
-                anchor = viewcode.viewcode_anchor(
-                    reftarget=dest, refid='', refdoc=app.env.docname
-                )
-                tree += nodes.paragraph('', '', anchor)
-
-    app.connect('doctree-read', attach)
-    app.connect('viewcode-find-source-info', lambda *_: viewcode.SourceInfo('x', {}))
-    app.build()
-    html = (app.outdir / 'zz-api.html').read_text()
-    assert 'retired.html' not in html
-    assert html.count('live.html') == 2
-    assert 'filler-1.html' in html
-    assert 'make_source_link' in app.warning.getvalue()
-    assert app.warning.getvalue().count('[viewcode.anchor]') == 1
-    _check_source_links(app)
-
-
-@pytest.mark.sphinx(
     'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-explicit-target'
 )
 def test_viewcode_explicit_target_visibility(

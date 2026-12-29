@@ -1424,7 +1424,6 @@ Options for warning control
    * ``autosummary.import_cycle``
    * ``duration``
    * ``intersphinx.external``
-   * ``viewcode.anchor``
    * ``viewcode.target``
 
    You can choose from these types.  You can also give only the first
@@ -1494,7 +1493,7 @@ Options for warning control
       ``duration``.
 
    .. versionadded:: 9.3
-      ``viewcode.anchor`` and ``viewcode.target``.
+      ``viewcode.target``.
 
 
 Builder options

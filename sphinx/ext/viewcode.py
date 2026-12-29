@@ -494,7 +494,7 @@ def make_source_link(
     fullname: str | None = None,
     *,
     target_id: str | None = None,
-) -> viewcode_anchor:
+) -> Element:
     """Request source output and return a node for the current document.
 
     Call while reading that document. ``fullname=None`` requests an entire
@@ -966,31 +966,6 @@ def is_supported_builder(builder: type[Builder], viewcode_enable_epub: bool) -> 
     )
 
 
-def _legacy_link(
-    node: viewcode_anchor, plan: _PublicationPlan, env: BuildEnvironment
-) -> tuple[str, str] | None:
-    page, fragment = node['reftarget'], node['refid']
-    if (
-        not page.startswith(OUTPUT_DIRNAME + '/')
-        or page in env.found_docs
-        or page in env.config.html_additional_pages
-        or (page == _OVERVIEW_PAGE and plan.pages and not fragment)
-    ):
-        return page, fragment
-    module = page.removeprefix(OUTPUT_DIRNAME + '/').replace('/', '.')
-    published = plan.pages.get(module)
-    if published is not None and (not fragment or fragment in published.tags):
-        return page, fragment
-    logger.warning(
-        __('Unpublished viewcode destination %r, use make_source_link() while reading'),
-        page + ('#' + fragment if fragment else ''),
-        location=node['refdoc'],
-        type='viewcode',
-        subtype='anchor',
-    )
-    return None
-
-
 class ViewcodeAnchorTransform(SphinxPostTransform):
     """Resolve pending requests against the finalized publication plan."""
 
@@ -1001,15 +976,10 @@ class ViewcodeAnchorTransform(SphinxPostTransform):
             self.env._builder_cls, self.config.viewcode_enable_epub
         )
         plan = _run(self.env._app).plan
+        links = plan.links if supported and plan is not None else {}
         for node in list(self.document.findall(viewcode_anchor)):
             request = node.get('request')
-            link = None
-            if supported and plan is not None:
-                link = (
-                    plan.links.get((node['refdoc'], request))
-                    if request is not None
-                    else _legacy_link(node, plan, self.env)
-                )
+            link = links.get((node['refdoc'], request)) if request is not None else None
             if link is not None:
                 page, fragment = link
                 inline = nodes.inline('', _('[source]'), classes=['viewcode-link'])
