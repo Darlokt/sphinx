@@ -18,7 +18,8 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any, Literal
 
-type _DefinitionTag = tuple[str, int, int]
+    from sphinx.pycode.parser import _DefinitionTag
+
 _DEFINITION_INDEX_VERSION = (4, sys.implementation.name, sys.version_info[:2])
 
 

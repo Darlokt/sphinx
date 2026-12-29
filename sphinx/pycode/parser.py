@@ -19,7 +19,9 @@ from sphinx.pycode.ast import unparse as ast_unparse
 
 if TYPE_CHECKING:
     from inspect import Signature
-    from typing import Any
+    from typing import Any, Literal
+
+    type _DefinitionTag = tuple[Literal['class', 'def'], int, int]
 
 AssignmentLike = ast.Assign | ast.AnnAssign | ast.TypeAlias
 AssignmentLikeType = (ast.Assign, ast.AnnAssign, ast.TypeAlias)
@@ -521,11 +523,14 @@ class DefinitionFinder(TokenProcessor):
         super().__init__(lines)
         self.decorator: Token | None = None
         self.context: list[str] = []
-        self.indents: list[tuple[str, str | None, int | None]] = []
+        self.indents: list[
+            tuple[Literal['other'], None, None]
+            | tuple[Literal['def', 'class'], str, int]
+        ] = []
         self.definitions: dict[str, tuple[str, int, int]] = {}
-        self.definition_occurrences: dict[str, list[tuple[str, int, int]]] = {}
+        self.definition_occurrences: dict[str, list[_DefinitionTag]] = {}
 
-    def add_definition(self, name: str, entry: tuple[str, int, int]) -> None:
+    def add_definition(self, name: str, entry: _DefinitionTag) -> None:
         """Add a location of definition."""
         if self.indents and self.indents[-1][0] == entry[0] == 'def':
             # ignore definition of inner function
@@ -561,25 +566,28 @@ class DefinitionFinder(TokenProcessor):
             elif token == DEDENT:
                 self.finalize_block()
 
-    def parse_definition(self, typ: str) -> None:
+    def parse_definition(self, typ: Literal['class', 'def']) -> None:
         """Parse AST of definition."""
         name = self.fetch_token()
-        self.context.append(name.value)  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+        assert name is not None
+        self.context.append(name.value)
         funcname = '.'.join(self.context)
 
         if self.decorator:
             start_pos = self.decorator.start[0]
             self.decorator = None
         else:
-            start_pos = name.start[0]  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+            start_pos = name.start[0]
 
         self.fetch_until([OP, ':'])
-        if self.fetch_token().match(COMMENT, NEWLINE):  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+        token = self.fetch_token()
+        assert token is not None
+        if token.match(COMMENT, NEWLINE):
             self.fetch_until(INDENT)
             self.indents.append((typ, funcname, start_pos))
         else:
             # one-liner
-            self.add_definition(funcname, (typ, start_pos, name.end[0]))  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+            self.add_definition(funcname, (typ, start_pos, name.end[0]))
             self.context.pop()
 
     def finalize_block(self) -> None:
@@ -587,11 +595,12 @@ class DefinitionFinder(TokenProcessor):
         definition = self.indents.pop()
         if definition[0] != 'other':
             typ, funcname, start_pos = definition
-            end_pos = self.current.end[0] - 1  # type: ignore[union-attr]  # ty: ignore[unresolved-attribute]
+            assert self.current is not None
+            end_pos = self.current.end[0] - 1
             while emptyline_re.match(self.get_line(end_pos)):
                 end_pos -= 1
 
-            self.add_definition(funcname, (typ, start_pos, end_pos))  # type: ignore[arg-type]
+            self.add_definition(funcname, (typ, start_pos, end_pos))
             self.context.pop()
 
 
@@ -608,7 +617,7 @@ class Parser:
         self.comments: dict[tuple[str, str], str] = {}
         self.deforders: dict[str, int] = {}
         self.definitions: dict[str, tuple[str, int, int]] = {}
-        self.definition_occurrences: dict[str, list[tuple[str, int, int]]] = {}
+        self.definition_occurrences: dict[str, list[_DefinitionTag]] = {}
         self.finals: list[str] = []
         self.overloads: dict[str, list[Signature]] = {}
         self.accessors: dict[str, list[tuple[int, str]]] = {}

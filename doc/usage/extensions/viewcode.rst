@@ -292,6 +292,10 @@ Extension interfaces
    unavailable modules. Providers with their own caches must refresh those
    caches when their input changes.
 
+   As with other first-result events, all handlers of the same event run.
+   The first non-``None`` result in priority order wins. A result from the
+   richer event skips the corresponding legacy event.
+
    Conflicting successful snapshots returned by parallel readers raise
    :class:`~sphinx.errors.ExtensionError` after readers have joined. A successful
    snapshot takes precedence over an unavailable result.

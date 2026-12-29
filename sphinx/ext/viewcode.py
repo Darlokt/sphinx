@@ -18,7 +18,7 @@ from functools import cached_property, lru_cache, partial
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from types import ModuleType, NoneType
-from typing import TYPE_CHECKING, NamedTuple, cast
+from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 from urllib.parse import quote
 from zipimport import zipimporter
 
@@ -41,7 +41,7 @@ from sphinx.util.nodes import make_refnode, traverse_parent
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Set
-    from typing import Any, Literal
+    from typing import Any
 
     from docutils.nodes import Node
 
@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 OUTPUT_DIRNAME = '_modules'
 _OVERVIEW_PAGE = (PurePosixPath(OUTPUT_DIRNAME) / 'index').as_posix()
 _MISSING = object()
-type SourceTag = tuple[str, int, int]
+type SourceTag = tuple[Literal['class', 'def', 'other'], int, int]
 type _Accessor = Literal['getter', 'setter', 'deleter']
 type _SourceKey = tuple[str, str | None, bool]
 
@@ -194,6 +194,11 @@ def _source_error(module: str, detail: str) -> ExtensionError:
     return ExtensionError(__('Invalid viewcode source for %r: %s') % (module, detail))
 
 
+def _plain_string(value: str) -> str:
+    # Preserve the underlying text even if a subclass customizes str().
+    return str.__str__(value)  # ruff: ignore[unnecessary-dunder-call]
+
+
 def _normalize(
     app: Sphinx,
     module: str,
@@ -215,18 +220,24 @@ def _normalize(
             raise _source_error(module, __('invalid source tag %r') % (name,))
         kind, start, end = tag
         if (
-            kind not in {'class', 'def', 'other'}
+            not isinstance(kind, str)
+            or kind not in {'class', 'def', 'other'}
             or type(start) is not int
             or type(end) is not int
         ):
             raise _source_error(
                 module, __('invalid source range for %r: %r') % (name, tag)
             )
-        tags[name] = tag if type(tag) is tuple else (kind, start, end)
+        # A provider's tuple and string subclasses can carry unpickleable
+        # state. Keep plain, immutable tags shared with the definition index.
+        if type(tag) is not tuple or type(kind) is not str:
+            tag = cast('SourceTag', (_plain_string(kind), start, end))
+        tags[_plain_string(name)] = tag
     if info.lexer is not None and (not isinstance(info.lexer, str) or not info.lexer):
         raise _source_error(module, __('expected a nonempty lexer name'))
     filename = None if info.filename is None else (app.srcdir / info.filename).resolve()
-    return _Snapshot(info.code, tags, filename, info.lexer, definitions)
+    lexer = _plain_string(info.lexer) if info.lexer is not None else None
+    return _Snapshot(_plain_string(info.code), tags, filename, lexer, definitions)
 
 
 def _acquire(app: Sphinx, module: str) -> _Snapshot | None:
@@ -439,17 +450,28 @@ def _resolve(app: Sphinx, request: _Request) -> _Resolved | None:
             'viewcode-resolve-source', request.module, request.fullname
         )
         if location is not None:
-            if not isinstance(location, SourceLocation) or not location.fullname:
+            if (
+                not isinstance(location, SourceLocation)
+                or not isinstance(location.module, str)
+                or not isinstance(location.fullname, str)
+                or not location.fullname
+            ):
                 raise ExtensionError(
                     __('viewcode-resolve-source must return SourceLocation or None')
                 )
-            result = _Resolved(location.module, location.fullname)
+            result = _Resolved(
+                _plain_string(location.module), _plain_string(location.fullname)
+            )
         else:
             module = app.events.emit_firstresult(
                 'viewcode-follow-imported', request.module, request.fullname
             )
+            if module is not None and not isinstance(module, str):
+                raise ExtensionError(
+                    __('viewcode-follow-imported must return a module name or None')
+                )
             result = (
-                _Resolved(module, request.fullname)
+                _Resolved(_plain_string(module), request.fullname)
                 if module
                 else _runtime_location(
                     request.module, request.fullname or '', run.paths
@@ -668,6 +690,7 @@ def _select_definition(
     name = source.fullname
     if name is None:
         return None
+    tag: SourceTag | None
     if snapshot.definitions is not None:
         tag = snapshot.definitions.find(
             name,

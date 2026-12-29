@@ -15,7 +15,7 @@ from functools import lru_cache, partial, wraps
 from html.parser import HTMLParser
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 from unittest.mock import Mock
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
@@ -546,7 +546,7 @@ def test_viewcode_unused_provider_ranges(
     (app.srcdir / 'filler-1.rst').write_text(
         'First\n=====\n\n.. py:function:: used()\n   :module: virtual\n   :no-index:\n'
     )
-    tags = {
+    tags: dict[str, viewcode.SourceTag] = {
         'used': ('def', 1, 1),
         'inherited': ('def', 100, 110),
         'builtin': ('def', 0, 0),
@@ -1033,7 +1033,13 @@ def test_viewcode_analysis_schema_and_stale_cache(
     assert ('module', 'rewrite_example.core') not in ModuleAnalyzer.cache
     index = viewcode._source_definitions(app, 'rewrite_example.core', code, filename)
     assert index == shared._get_definition_index()
-    snapshot = viewcode._Snapshot(code, shared.tags.copy(), Path(filename), None, index)
+    snapshot = viewcode._Snapshot(
+        code,
+        {name: tags[-1] for name, tags in index.occurrences.items()},
+        Path(filename),
+        None,
+        index,
+    )
     viewcode._state(app.env).sources['rewrite_example.core'] = snapshot
     changed = viewcode._source_definitions(
         app, 'rewrite_example.core', 'def changed(): pass\n', filename
@@ -1164,7 +1170,7 @@ def test_viewcode_definition_kind() -> None:
     code = 'class Example: pass\ndef Example(): pass\n'
     analyzer = ModuleAnalyzer.for_string(code, 'example')
     snapshot = viewcode._Snapshot(
-        code, analyzer.find_tags(), None, None, analyzer._get_definition_index()
+        code, {'Example': ('def', 2, 2)}, None, None, analyzer._get_definition_index()
     )
     # A static request keeps find_tags() semantics. Only a runtime class
     # identifies the earlier definition, even without a source line.
@@ -1352,7 +1358,7 @@ def test_viewcode_whole_module_provider(app: SphinxTestApp) -> None:
 )
 def test_viewcode_provider_snapshot_and_recovery(app: SphinxTestApp) -> None:
     _api(app, '.. py:function:: missing()\n   :module: virtual\n')
-    tags = {'other': ('def', 1, 1)}
+    tags: dict[str, viewcode.SourceTag] = {'other': ('def', 1, 1)}
     available = False
     calls: list[str] = []
 
@@ -1542,12 +1548,12 @@ def test_viewcode_normalized_tags_are_owned_and_pickleable(
     tmp_path: Path, subclass: bool
 ) -> None:
     # Providers may attach unpickleable state to a tuple subclass.
-    class ProviderTag(tuple[str, int, int]):  # ruff: ignore[no-slots-in-tuple-subclass]
+    class ProviderTag(tuple[Literal['def'], int, int]):  # ruff: ignore[no-slots-in-tuple-subclass]
         callback: Callable[[], None]
 
     tag: viewcode.SourceTag = ('def', 1, 1)
     if subclass:
-        provider_tag = ProviderTag(tag)
+        provider_tag = ProviderTag(('def', 1, 1))
         provider_tag.callback = lambda: None
         tag = provider_tag
     tags = {'f': tag}
@@ -1558,6 +1564,24 @@ def test_viewcode_normalized_tags_are_owned_and_pickleable(
     tags.clear()
     assert snapshot.tags == {'f': ('def', 1, 1)}
     assert type(snapshot.tags['f']) is tuple
+    assert pickle.loads(pickle.dumps(snapshot)) == snapshot
+
+
+def test_viewcode_provider_strings_are_pickleable(tmp_path: Path) -> None:
+    class Label(str):  # ruff: ignore[subclass-builtin]
+        __slots__ = ()
+
+        def __str__(self) -> str:
+            return 'formatted label'
+
+    app = cast('Sphinx', SimpleNamespace(srcdir=tmp_path))
+    info = viewcode.SourceInfo(
+        Label('example'), {Label('demo'): ('other', 1, 1)}, lexer=Label('text')
+    )
+    snapshot = viewcode._normalize(app, 'demo', info)
+    assert snapshot.code == 'example'
+    assert snapshot.lexer == 'text'
+    assert 'demo' in snapshot.tags
     assert pickle.loads(pickle.dumps(snapshot)) == snapshot
 
 
@@ -1572,7 +1596,7 @@ def test_viewcode_decorates_backlinks_with_builder_uris() -> None:
         'Sphinx',
         SimpleNamespace(builder=SimpleNamespace(get_relative_uri=relative_uri)),
     )
-    tags = {
+    tags: dict[str, viewcode.SourceTag] = {
         'first<&"': ('def', 1, 1),
         'second': ('def', 2, 2),
         'third': ('def', 3, 3),
@@ -1644,6 +1668,16 @@ def test_viewcode_event_precedence(app: SphinxTestApp) -> None:
     assert 'virtual.html#implemented' in (app.outdir / 'zz-api.html').read_text()
     assert '#facade.documented' in (app.outdir / '_modules/virtual.html').read_text()
     _check_source_links(app)
+
+
+@pytest.mark.sphinx(
+    'html', testroot='ext-viewcode-rewrite', srcdir='viewcode-bad-location'
+)
+def test_viewcode_invalid_location(app: SphinxTestApp) -> None:
+    _api(app, '.. py:function:: name()\n   :module: facade\n')
+    app.connect('viewcode-follow-imported', lambda *_: 1)
+    with pytest.raises(ExtensionError, match='viewcode-follow-imported must return'):
+        app.build()
 
 
 @pytest.mark.sphinx(
