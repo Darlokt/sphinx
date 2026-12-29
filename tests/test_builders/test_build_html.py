@@ -884,6 +884,12 @@ def test_html_collector_extra_collision(app: SphinxTestApp) -> None:
     extra.mkdir(parents=True)
     (extra / 'page.html').write_bytes(b'Extra')
     app.config.html_extra_path = ['assets']
+    app.build()
+    page = app.outdir / 'pages/page.html'
+    assert page.read_bytes() == b'Extra'
+
+    # Rediscover the same extra file even when the copy skips identical bytes.
+    app.config.exclude_patterns = ['**/.*']
     app.connect(
         'html-collect-pages',
         lambda _app: [
@@ -896,4 +902,9 @@ def test_html_collector_extra_collision(app: SphinxTestApp) -> None:
     )
     with pytest.raises(ExtensionError, match='would overwrite an extra file'):
         app.build()
-    assert (app.outdir / 'pages/page.html').read_bytes() == b'Extra'
+    assert page.read_bytes() == b'Extra'
+
+    # Excluding the directory on the next build releases the destination.
+    app.config.exclude_patterns = ['**/pages']
+    app.build()
+    assert 'Collector' in page.read_text()

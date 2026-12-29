@@ -12,7 +12,7 @@ from sphinx.util import logging
 from sphinx.util.osutil import _relative_path, copyfile, ensuredir
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from typing import Any
 
     from sphinx.util.template import BaseRenderer
@@ -135,11 +135,25 @@ def copy_asset(
 
         renderer = SphinxRenderer()
 
+    for src, dest in _asset_files(source, Path(destination), excluded):
+        try:
+            copy_asset_file(
+                src, dest.parent, context=context, renderer=renderer, force=force
+            )
+        except Exception as exc:
+            if onerror and src != source:
+                onerror(os.fspath(src), exc)
+            else:
+                raise
+
+
+def _asset_files(
+    source: Path, destination: Path, excluded: PathMatcher
+) -> Iterator[tuple[Path, Path]]:
+    """Create asset directories and yield source files and their output paths."""
     ensuredir(destination)
     if source.is_file():
-        copy_asset_file(
-            source, destination, context=context, renderer=renderer, force=force
-        )
+        yield source, destination / source.name
         return
 
     for root, dirs, files in os.walk(source, followlinks=True):
@@ -153,16 +167,4 @@ def copy_asset(
 
         for filename in files:
             if not excluded(posixpath.join(reldir, filename)):
-                try:
-                    copy_asset_file(
-                        posixpath.join(root, filename),
-                        posixpath.join(destination, reldir),
-                        context=context,
-                        renderer=renderer,
-                        force=force,
-                    )
-                except Exception as exc:
-                    if onerror:
-                        onerror(posixpath.join(root, filename), exc)
-                    else:
-                        raise
+                yield root_p / filename, destination / reldir / filename

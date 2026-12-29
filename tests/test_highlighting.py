@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -12,7 +14,11 @@ from pygments.lexer import RegexLexer
 from pygments.style import Style
 from pygments.token import Name, Text
 
-from sphinx.highlighting import PygmentsBridge, _get_highlighting_fingerprint
+from sphinx.highlighting import (
+    PygmentsBridge,
+    _get_highlighting_fingerprint,
+    _highlight_source,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -46,6 +52,51 @@ class MyFormatter(HtmlFormatter[str]):
         outfile: TextIO,
     ) -> None:
         outfile.writelines(tok[1] for tok in tokensource)
+
+
+@pytest.mark.parametrize('ending', ['', '\r\n\r\n'])
+def test_source_highlighting_lines(ending: str) -> None:
+    source = '\r\nvalue = """one\r\ntwo"""' + ending
+    opts = {'stripnl': True, 'stripall': True}
+    cache: dict[str, str] = {}
+    output = _highlight_source(
+        PygmentsBridge(),
+        source,
+        'python',
+        opts=opts,
+        linenos=True,
+        read=cache.get,
+        write=cache.__setitem__,
+    )
+    assert opts == {'stripnl': True, 'stripall': True}
+    assert list(cache.values()) == [output]
+    lines = output.partition('<pre>')[2].partition('</pre>')[0].splitlines()
+    assert [html.unescape(re.sub('<[^>]+>', '', line)) for line in lines] == [
+        '1',
+        '2value = """one',
+        '3two"""',
+        *(['4'] if ending else []),
+    ]
+    assert '<span class="s2">two' in lines[2]
+
+
+@pytest.mark.parametrize('language', ['default', 'python', 'unknown-lexer'])
+@mock.patch('sphinx.highlighting.logger')
+def test_source_highlighting_recovery(logger: mock.Mock, language: str) -> None:
+    write = mock.Mock()
+    read = mock.Mock(return_value=None)
+    _highlight_source(
+        PygmentsBridge(),
+        'reST ``like`` text',
+        language,
+        opts={},
+        linenos=False,
+        read=read,
+        write=write,
+    )
+    write.assert_not_called()
+    assert logger.warning.called == (language != 'default')
+    assert read.called == (language != 'unknown-lexer')
 
 
 def test_source_highlighting_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:

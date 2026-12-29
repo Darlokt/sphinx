@@ -40,10 +40,18 @@ Bugs fixed
   virtual viewcode modules whose names contain a hash sign.
 * Builders: Honor explicit rewrite requests from ``env-updated`` when
   building selected source files.
-* viewcode: Refresh changed source links in targeted builds and output
-  directories sharing doctrees. Track ZIP archives as source dependencies.
+* HTML: Detect collisions between exclusive extension pages and copied
+  extra files even when exclusion patterns match the source directory.
+* viewcode: Refresh source links and backlink destinations in targeted builds
+  and across output directories and file suffixes sharing doctrees.
+  Track ZIP archives as source dependencies. Report failures to read or
+  record pending link changes before writing.
+* viewcode: Escape virtual module names in page titles and breadcrumbs.
 * EPUB: Exclude nested doctree caches, build information backups and retired
-  viewcode pages from the archive. Rebuild when ``viewcode_enable_epub`` changes.
+  viewcode pages from the archive. Omit retired pages from navigation and
+  the spine, and write documents replacing them during targeted builds.
+  Match source backlinks to the IDs in the generated XHTML.
+  Rebuild when ``viewcode_enable_epub`` changes.
 
 * #13303: viewcode: Apply ``highlight_options`` to source pages while
   preserving source line positions. Avoid caching recovered highlighting

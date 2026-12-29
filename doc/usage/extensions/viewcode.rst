@@ -169,10 +169,15 @@ source fragments. The last definition keeps the original fragment.
 
 Source pages are regenerated on each supported HTML build, including incremental
 builds. Viewcode records known source files as document dependencies.
-If a source link changes, viewcode requests that its document be written
-even when building selected files. For example, removing a function from a
-module removes its source link when building a sibling document. Viewcode
-keeps a record of these links per output directory in the doctree cache.
+If a source link or the destination of a backlink changes, viewcode requests
+that the affected document be written even when building selected files.
+For example, enabling a tag can make an :rst:dir:`only` block containing the
+backlink destination visible while leaving the source link unchanged.
+Viewcode records these dependencies in the doctree cache separately for
+each output directory, builder and file suffix. If it cannot read an existing
+record or mark changed documents for a possible retry, the build stops
+before writing output. If a record is corrupt, remove it and rebuild all
+documents with :option:`sphinx-build -a`.
 For modules imported from a ZIP file, the archive is the file dependency.
 
 Viewcode queries source providers and resolves live Python objects again on
@@ -191,10 +196,12 @@ HTML ``<pre>`` element.
 Viewcode caches raw syntax highlighting under the
 doctree directory for the standard Python and text highlighting paths, including
 declarative theme styles. Current anchors, backlinks, page-context callbacks,
-templates and output writes are always regenerated. Custom highlighting code
-continues to run normally. Viewcode skips reuse for custom lexer options
+templates and output writes are always regenerated. Registered custom lexers
+and custom formatters continue to run on each build.
+Viewcode skips reuse for custom lexer options
 other than an integer ``tabsize`` and does not cache the result of a lexer
-retry. Missing or invalid cache entries are recomputed automatically.
+retry. Missing or invalid highlighting entries are recomputed automatically.
+Failure to store highlighted HTML only affects reuse.
 
 When a module loses its last request, it disappears from the current source
 overview. Like other generated HTML pages, old files may remain in the output

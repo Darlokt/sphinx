@@ -33,6 +33,7 @@ from sphinx.pygments_styles import NoneStyle, SphinxStyle
 from sphinx.util import logging, texescape
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
     from typing import Any
 
     from pygments.formatter import Formatter
@@ -253,29 +254,43 @@ class PygmentsBridge:
             return formatter.get_style_defs() + _LATEX_ADD_STYLES
 
 
-# Retain the original implementations so replacements, including wrappers
-# preserving __module__/__qualname__, cannot accidentally enable reuse.
-_BRIDGE = PygmentsBridge
-_BRIDGE_METHODS = {
-    name: inspect.getattr_static(PygmentsBridge, name)
-    for name in (
-        'highlight_block',
-        '_highlight_block',
-        'get_lexer',
-        'get_formatter',
-        'get_stylesheet',
+def _highlight_source(
+    bridge: PygmentsBridge,
+    source: str,
+    language: str,
+    *,
+    opts: Mapping[str, Any],
+    linenos: bool,
+    read: Callable[[str], str | None],
+    write: Callable[[str, str], None],
+) -> str:
+    """Highlight a whole source file, preserving physical line positions."""
+    options = dict(opts, stripnl=False, stripall=False)
+    numbering = 'inline' if linenos else ''
+    identity = _get_highlighting_fingerprint(
+        bridge, source, language, linenos=linenos, opts=options
     )
-}
-_FORMATTER_METHODS = {
-    name: value
-    for name, value in vars(HtmlFormatter).items()
-    if inspect.isfunction(value)
-}
-_FORMATTER_FORMAT = inspect.getattr_static(HtmlFormatter, 'format')
-_STYLE_METHODS = {
-    name: inspect.getattr_static(StyleMeta, name)
-    for name in ('__iter__', 'style_for_token')
-}
+    if identity is None:
+        return bridge.highlight_block(source, language, opts=options, linenos=numbering)
+    if (cached := read(identity)) is not None:
+        return cached
+    output, retried = bridge._highlight_block(
+        source, language, opts=options, linenos=numbering
+    )
+    # Even silent default-to-text recovery can invoke a different, custom lexer.
+    if not retried:
+        write(identity, output)
+    return output
+
+
+# Overrides on either the bridge instance or its class need public dispatch.
+_BRIDGE_METHODS = (
+    PygmentsBridge.highlight_block,
+    PygmentsBridge._highlight_block,
+    PygmentsBridge.get_lexer,
+    PygmentsBridge.get_formatter,
+    PygmentsBridge.get_stylesheet,
+)
 _SOURCE_LEXERS = {'python': PythonLexer, 'pycon': PythonConsoleLexer, 'none': TextLexer}
 
 
@@ -295,10 +310,14 @@ def _get_highlighting_fingerprint(
     configuration changes are visible too.
     """
     if (
-        type(bridge) is not _BRIDGE
+        type(bridge) is not PygmentsBridge
         or bridge.dest != 'html'
         or bridge.formatter is not HtmlFormatter
         or bridge.formatter_args.keys() != {'style'}
+        or any(
+            inspect.getattr_static(bridge, method.__name__) is not method
+            for method in _BRIDGE_METHODS
+        )
     ):
         return None
     # Arbitrary options can install executable filters. Only reuse the known
@@ -308,21 +327,6 @@ def _get_highlighting_fingerprint(
         or opts.get('stripnl', False) is not False
         or opts.get('stripall', False) is not False
         or type(opts.get('tabsize', 0)) is not int
-    ):
-        return None
-    bridge_data = vars(bridge)
-    bridge_methods = vars(_BRIDGE)
-    formatter_methods = vars(HtmlFormatter)
-    if (
-        inspect.getattr_static(HtmlFormatter, 'format') is not _FORMATTER_FORMAT
-        or any(
-            name in bridge_data or bridge_methods.get(name) is not method
-            for name, method in _BRIDGE_METHODS.items()
-        )
-        or any(
-            formatter_methods.get(name) is not method
-            for name, method in _FORMATTER_METHODS.items()
-        )
     ):
         return None
     resolved = _lexer_name(source, language)
@@ -337,9 +341,10 @@ def _get_highlighting_fingerprint(
     ):
         return None
     style = bridge.formatter_args['style']
-    if type(style) is not StyleMeta or any(
-        inspect.getattr_static(style, name) is not method
-        for name, method in _STYLE_METHODS.items()
+    if (
+        type(style) is not StyleMeta
+        or inspect.getattr_static(style, 'style_for_token')
+        is not StyleMeta.style_for_token
     ):
         return None
     formatter = bridge.get_formatter(linenos='inline' if linenos else '')

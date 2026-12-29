@@ -5,11 +5,12 @@ from __future__ import annotations
 import html
 import os
 import os.path
+import posixpath
 import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from docutils import nodes
@@ -26,7 +27,7 @@ from sphinx.util.fileutil import copy_asset_file
 from sphinx.util.osutil import copyfile, ensuredir, relpath
 
 if TYPE_CHECKING:
-    from collections.abc import Set
+    from collections.abc import Iterator, Set
     from typing import Any
 
     from docutils.nodes import Element, Node
@@ -44,6 +45,13 @@ logger = logging.getLogger(__name__)
 # Pages explicitly regenerated as a complete set may remain in the loose
 # output directory after retirement. Other collectors can emit deltas.
 _CURRENT_BUILD_ONLY = '<!-- sphinx:epub-current-build-only -->'
+# The previous page can use a different encoding from the current build.
+# A byte order mark occurs at the start of the file, never in the suffix.
+_PAGE_MARKERS = tuple(
+    _CURRENT_BUILD_ONLY.encode(encoding)
+    for encoding in ('ascii', 'utf-16-le', 'utf-16-be', 'utf-32-le', 'utf-32-be')
+)
+_MARKER_SIZE = max(map(len, _PAGE_MARKERS))
 
 
 # (Fragment) templates from which the metainfo files content.opf and
@@ -129,6 +137,12 @@ ssp = sphinx_smarty_pants
 
 
 # The epub publisher
+
+
+def _uri_path(uri: str) -> str:
+    """Map equivalent local EPUB references to the same archive member."""
+    path = uri.partition('#')[0].partition('?')[0]
+    return posixpath.normpath(unquote(path).replace(os.sep, '/'))
 
 
 class EpubBuilder(StandaloneHTMLBuilder):
@@ -263,6 +277,8 @@ class EpubBuilder(StandaloneHTMLBuilder):
             },
         )
         for file, text in reversed(self.config.epub_pre_files):
+            if _uri_path(file) in self._omitted_files:
+                continue
             refnodes.insert(
                 0,
                 {
@@ -272,6 +288,8 @@ class EpubBuilder(StandaloneHTMLBuilder):
                 },
             )
         for file, text in self.config.epub_post_files:
+            if _uri_path(file) in self._omitted_files:
+                continue
             refnodes.append({
                 'level': 1,
                 'refuri': html.escape(file),
@@ -296,15 +314,35 @@ class EpubBuilder(StandaloneHTMLBuilder):
             if 'refid' in reference:
                 reference['refid'] = self.fix_fragment('', reference['refid'])
 
-        for target in tree.findall(nodes.target):
-            self._update_node_id(target)
+        for node in self._id_nodes(tree):
+            self._update_node_id(node)
 
+    @staticmethod
+    def _id_nodes(tree: nodes.document) -> Iterator[Element]:
+        for target in tree.findall(nodes.target):
+            yield target
             next_node: Node | None = target.next_node(ascend=True)
             if isinstance(next_node, nodes.Element):
-                self._update_node_id(next_node)
+                yield next_node
+        yield from tree.findall(addnodes.desc_signature)
 
-        for desc_signature in tree.findall(addnodes.desc_signature):
-            self._update_node_id(desc_signature)
+    def _document_fragment(self, docname: str, target: str) -> str:
+        """Apply the same ID conversion for links generated outside a doctree."""
+        if ':' not in target:
+            return target
+        # The owner may be unchanged or written by a different process.
+        # Only targets and signatures participate in fix_ids().
+        if docname not in self._converted_ids:
+            tree = self.env.get_doctree(docname)
+            self._converted_ids[docname] = {
+                name
+                for node in self._id_nodes(tree)
+                for name in node['ids']
+                if ':' in name
+            }
+        if target in self._converted_ids[docname]:
+            return self.fix_fragment('', target)
+        return target
 
     def _update_node_id(self, node: Element, /) -> None:
         """Update IDs of given *node*."""
@@ -494,6 +532,25 @@ class EpubBuilder(StandaloneHTMLBuilder):
     def prepare_writing(self, docnames: Set[str]) -> None:
         super().prepare_writing(docnames)
         self._current_pages: set[Path] = set()
+        self._converted_ids: dict[str, set[str]] = {}
+        self._omitted_files = {
+            posixpath.normpath(name.replace(os.sep, '/'))
+            for name in self.config.epub_exclude_files
+        }
+
+    def write_documents(self, docnames: Set[str]) -> None:
+        # A targeted build can discover a document taking over a generated
+        # page without selecting it for writing. Package the new owner.
+        replacements: set[str] = set()
+        for name in self.env.found_docs - docnames:
+            path = self.get_output_path(name)
+            if not path.is_file():
+                continue
+            if self._is_retired_page(path):
+                replacements.add(name)
+            else:
+                self._current_pages.add(path)
+        super().write_documents(docnames | replacements)
 
     def handle_page(
         self,
@@ -528,16 +585,11 @@ class EpubBuilder(StandaloneHTMLBuilder):
     def _is_retired_page(self, path: Path) -> bool:
         if path in self._current_pages:
             return False
-        # A document can be unchanged or written by a different process.
-        name = path.relative_to(self.outdir).with_suffix('').as_posix()
-        if name in self.env.found_docs:
-            return False
-        marker = _CURRENT_BUILD_ONLY.encode()
         with path.open('rb') as stream:
-            if stream.seek(0, os.SEEK_END) < len(marker):
-                return False
-            stream.seek(-len(marker), os.SEEK_END)
-            return stream.read() == marker and not self._is_extra_file(path.resolve())
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - _MARKER_SIZE))
+            marked = stream.read().endswith(_PAGE_MARKERS)
+        return marked and not self._is_extra_file(path.resolve())
 
     def build_mimetype(self) -> None:
         """Write the metainfo file mimetype."""
@@ -605,22 +657,21 @@ class EpubBuilder(StandaloneHTMLBuilder):
             '.DS_Store',
             'nav.xhtml',
             self.config.epub_basename + '.epub',
-            *self.config.epub_exclude_files,
+            *sorted(self._omitted_files),
         ]
         if not self.use_index:
             self.ignored_files.append('genindex' + self.out_suffix)
-        retired: set[str] = set()
         for root, dirs, files in os.walk(self.outdir):
             root_path = Path(root)
             dirs[:] = sorted(d for d in dirs if root_path / d != self.doctreedir)
             for fn in sorted(files):
                 path = root_path / fn
-                filename = relpath(path, self.outdir)
+                filename = relpath(path, self.outdir).replace(os.sep, '/')
                 if filename in self.ignored_files:
                     continue
                 ext = os.path.splitext(filename)[-1]
                 if ext == self.out_suffix and self._is_retired_page(path):
-                    retired.add(filename.replace(os.sep, '/'))
+                    self._omitted_files.add(filename)
                     continue
                 if ext not in self.media_types:
                     # we always have JS and potentially OpenSearch files, don't
@@ -633,7 +684,6 @@ class EpubBuilder(StandaloneHTMLBuilder):
                             subtype='unknown_project_files',
                         )
                     continue
-                filename = filename.replace(os.sep, '/')
                 item = ManifestItem(
                     html.escape(quote(filename)),
                     html.escape(self.make_id(filename)),
@@ -643,13 +693,14 @@ class EpubBuilder(StandaloneHTMLBuilder):
                 self.files.append(filename)
 
         # spine
+        self.get_toc()
         spinefiles = set()
         for refnode in self.refnodes:
             if '#' in refnode['refuri']:
                 continue
-            if refnode['refuri'] in self.ignored_files:
+            refuri = _uri_path(html.unescape(refnode['refuri']))
+            if refuri in self.ignored_files:
                 continue
-            refuri = refnode['refuri'].replace(os.sep, '/')
             spine = Spine(html.escape(self.make_id(refuri)), True)
             metadata['spines'].append(spine)
             spinefiles.add(refuri)
@@ -695,11 +746,11 @@ class EpubBuilder(StandaloneHTMLBuilder):
         auto_add_toc = True
         if self.config.epub_guide:
             for type, uri, title in self.config.epub_guide:
-                file = uri.split('#')[0]
-                if file.replace(os.sep, '/') in retired:
+                file = _uri_path(uri)
+                if file in self._omitted_files:
                     continue
                 if file not in self.files:
-                    self.files.append(file)
+                    self.files.append(uri.partition('#')[0])
                 if type == 'cover':
                     auto_add_cover = False
                 if type == 'toc':

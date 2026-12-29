@@ -262,3 +262,37 @@ class ModuleAnalyzer:
         return self._definition_index.find(
             name, first_line=first_line, accessor=accessor
         )
+
+
+def _source_definitions(
+    module: str,
+    code: str,
+    filename: str | os.PathLike[str] | None,
+    *,
+    previous: _DefinitionIndex | None = None,
+) -> _DefinitionIndex:
+    """Return an owned index without changing the shared analyzer cache.
+
+    The caller may supply a previous index for the same source text.
+    """
+    if previous is not None and previous.version == _DEFINITION_INDEX_VERSION:
+        return previous.copy()
+
+    srcname = filename or '<string>'
+    candidates = [ModuleAnalyzer.cache.get(('module', module))]
+    if filename is not None:
+        candidates.append(ModuleAnalyzer.cache.get(('file', _StrPath(filename))))
+    for analyzer in candidates:
+        if (
+            type(analyzer) is ModuleAnalyzer
+            and analyzer._analyzed
+            and analyzer.code == code
+            and analyzer.srcname == str(srcname)
+            and analyzer._definition_index.version == _DEFINITION_INDEX_VERSION
+        ):
+            return analyzer._get_definition_index()
+
+    # A fresh analyzer is local, so we can take ownership of its index.
+    analyzer = ModuleAnalyzer.for_string(code, module, srcname)
+    analyzer.analyze()
+    return analyzer._definition_index

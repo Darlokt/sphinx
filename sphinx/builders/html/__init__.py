@@ -47,7 +47,7 @@ from sphinx.util._timestamps import _format_rfc3339_microseconds
 from sphinx.util._uri import is_url
 from sphinx.util.display import progress_message, status_iterator
 from sphinx.util.docutils import _get_settings, new_document
-from sphinx.util.fileutil import copy_asset
+from sphinx.util.fileutil import _asset_files, copy_asset
 from sphinx.util.i18n import format_date
 from sphinx.util.inventory import InventoryFile
 from sphinx.util.matching import DOTFILES, Matcher, patmatch
@@ -144,6 +144,7 @@ class StandaloneHTMLBuilder(Builder):
         self._sources_dir = Path(self.outdir / '_sources')
         self._downloads_dir = Path(self.outdir / '_downloads')
         self._images_dir = Path(self.outdir / '_images')
+        self._extra_files: set[Path] = set()
 
         # CSS files
         self._css_files: list[_CascadingStyleSheet] = []
@@ -951,37 +952,20 @@ class StandaloneHTMLBuilder(Builder):
 
     def _is_extra_file(self, path: Path) -> bool:
         """Check whether html_extra_path supplies this output file."""
-        if not self.config.html_extra_path:
-            return False
-        outdir = self.outdir.resolve()
-        if not path.is_relative_to(outdir):
-            return False
-        relative = path.relative_to(outdir)
-        for entry in self.config.html_extra_path:
-            source = self.confdir / entry
-            if source.is_file():
-                if relative == Path(source.name):
-                    return True
-            elif (source / relative).is_file():
-                excluded = Matcher(self.config.exclude_patterns)
-                if not any(
-                    excluded(p.as_posix()) for p in (relative, *relative.parents)
-                ):
-                    return True
-        return False
+        return path in self._extra_files
 
     def copy_extra_files(self) -> None:
         """Copy html_extra_path files."""
+        self._extra_files.clear()
         try:
             with progress_message(__('copying extra files'), nonl=False):
                 excluded = Matcher(self.config.exclude_patterns)
                 for extra_path in self.config.html_extra_path:
-                    copy_asset(
-                        self.confdir / extra_path,
-                        self.outdir,
-                        excluded=excluded,
-                        force=True,
-                    )
+                    source = self.confdir / extra_path
+                    for src, dest in _asset_files(source, self.outdir, excluded):
+                        if src.exists():
+                            copyfile(src, dest, force=True)
+                            self._extra_files.add(dest.resolve())
         except OSError as err:
             logger.warning(__('cannot copy extra file %r'), err)
 
